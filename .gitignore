@@ -7,3 +7,6 @@ data/pushfold.json
 # Whole-game badugi runs are regenerable scratch; a solved subgame is a result
 # worth keeping - it is the answer, and it is small.
 data/badugi-*p.json
+gpu/*.exe
+gpu/*.lib
+gpu/*.exp

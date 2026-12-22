@@ -1,0 +1,65 @@
+# GPU solver for fixed-limit 2-7 triple draw
+
+`td27.cu` solves heads-up. `tdn.cu` solves two or three players on one explicit
+public graph. Both are Monte Carlo CFR (Discounted CFR weights) on CUDA.
+
+    python gpu/abstraction.py                    # writes gpu/abs.bin, ~1 minute
+    powershell -File gpu/build.ps1               # builds gpu/td27.exe (Windows)
+    gpu/td27.exe --selftest
+    gpu/td27.exe --steps 400 --passes 8 --br-steps 60 --br-passes 20 --out solves/heads-up.csv
+    python gpu/summary.py solves/heads-up.csv
+
+    nvcc -O3 -std=c++17 -arch=sm_86 -o tdn tdn.cu   # Linux, CUDA 12.9
+    ./tdn --players 3 --count                       # size only, no GPU needed
+    ./tdn --players 3 --steps 200 --passes 8 --out 3way.csv
+    python3 lines.py 3way.csv "BTN r"
+
+## What is exact and what is not
+
+Exact: the deck and card removal, the betting (cap four), pots, dead money, up
+to five cards on every draw, and every hand class (7,462) before the first draw
+and at the first draw.
+
+Approximated:
+
+- **Which cards to throw** is fixed for each hand and draw count, by enumeration
+  against a well-played final hand. The solver only chooses how many.
+- **Hands are grouped later on**: 1,024 groups before draw 2, 384 before draw 3,
+  96 at showdown. `td27` keeps all 7,462 for the betting after draw 1; `tdn`
+  uses the 1,024.
+- **Old draw counts are remembered coarsely** ("4 or more", "3 or more", ...).
+  In `tdn` some are forgotten; `--recall` sets it.
+- Four cards of one suit are not told apart from four that are not.
+- Opens are raise-or-fold. `td27 --limp` allows limping.
+
+## Reading the accuracy check
+
+It trains a best response for each seat and reports what it wins. That is a
+**lower bound**, inside the same hand grouping. A negative number means the
+responder was undertrained and says nothing about the solve: raise `--br-steps`
+and `--br-passes`. Short solves fold too much, so do not read one as a range.
+
+## Heads-up, raise or fold, 22 December 2026
+
+| traversals | button opens | BB defends | exploitable, bb/100 a seat |
+| --- | --- | --- | --- |
+| 23.5B | 79.1% | 85.6% | 14.8 |
+| 94B | 83.8% | 89.6% | 0.7 |
+
+The first used 40 x 12 responder passes and the second 60 x 20. Capping draws at
+3, 3 and 2 cost the big blind about four points of defence.
+
+## Trainer
+
+    npm run trainer        # then open http://localhost:5280
+
+Deals random heads-up hands, plays the other seat from the solve, and prices each
+decision by playing the hand out against the hands the opponent would really hold.
+It needs `gpu/abs.bin` and the solve in compact form, two files of 744 MB:
+
+    gpu/td27 --load final.avg --br-steps 60 --br-passes 20 --pack solves/heads-up
+
+`.gto` is the average strategy, which the opponent plays. `.hero` is a player trained
+against it on every line, which plays out the rest of the hand when a decision is
+priced. The average strategy cannot do that: it has never practised what follows an
+action it does not take. `test/trainer.test.js` checks the trainer against the solve.

@@ -19,7 +19,9 @@ from math import comb
 from pathlib import Path
 import numpy as np
 
-B3, B4, B6 = 1024, 384, 96
+# --fine makes the larger grouping, for a 24 GB card: python abstraction.py --fine abs-fine.bin
+FINE = '--fine' in sys.argv
+B3, B4, B6 = (2048, 1536, 288) if FINE else (1024, 384, 96)
 CAPS = [5, 5, 5]            # most cards drawn at draw 1, 2, 3
 rng = np.random.default_rng(27)
 
@@ -149,7 +151,7 @@ bk4 = cluster(X1, 2, dists[2], B4)
 # Final hands: 7s, 8s and 9s each on their own, then coarser by high card.
 bk6 = np.full(NC, B6 - 1); at = 0
 S = {s: order[s] for s in order}
-for top, n in ((5, 4), (6, 14), (7, 34), (8, 16), (9, 10), (10, 6), (11, 4), (12, 3)):
+for top, n in zip(range(5, 13), (4, 14, 34, 69, 84, 40, 23, 15) if FINE else (4, 14, 34, 16, 10, 6, 4, 3)):
     st = np.array(sorted(S[s] for s in S if s[0] == 0 and s[1] == top))
     for j, x in enumerate(st): bk6[strength == x] = at + j * n // len(st)
     at += n
@@ -162,7 +164,7 @@ masks = np.zeros((3, NC, 6), np.uint8); masks[:, :, 0] = 31
 for d in range(3):
     for k in range(1, 6):
         masks[d, :, k] = np.array([m for m, _, _ in trans[k]])[keep[d][k]]
-with open(Path(__file__).parent / 'abs.bin', 'wb') as f:
+with open(Path(__file__).parent / (sys.argv[sys.argv.index('--fine') + 1] if FINE else 'abs.bin'), 'wb') as f:
     np.array([NC, B3, B4, B6], np.uint32).tofile(f)
     cid.tofile(f); strength.astype(np.uint16).tofile(f)
     for b in (bk3, bk4, bk6): b.astype(np.uint16).tofile(f)

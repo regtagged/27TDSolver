@@ -59,6 +59,9 @@ struct Rng { u64 s;
   HD int below(int n) { return (int)(((u64)next() * n) >> 32); }
 };
 
+#ifndef _MSC_VER
+#define __popcnt64 __builtin_popcountll
+#endif
 struct Hand { uint8_t c[5]; uint16_t cls; };   // cards rank*4+suit, ascending
 struct State { Hand h[2]; int pre, r1, d1, d2, d3, key; float c; };
 

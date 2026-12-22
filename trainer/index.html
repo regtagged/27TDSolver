@@ -27,6 +27,7 @@ section{background:var(--card);border-radius:14px;padding:18px;min-width:0}
 .c small{display:block;font-size:21px}.c.back{background:var(--back);border-color:transparent}
 .s0{color:var(--ink)}.s1{color:var(--red)}.s2{color:var(--blue)}.s3{color:var(--green)}
 button.c:disabled{opacity:1}.c[aria-pressed=true]{transform:translateY(10px);border:2px dashed var(--bad);opacity:.6}
+#note{border-left:4px solid var(--accent);background:var(--raise);border-radius:10px;padding:10px 14px;margin:-8px 0 18px}
 #mid{margin:18px 0}#pot{font-size:22px;font-weight:700}#msg{min-height:24px;margin:0;color:var(--soft)}
 #acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:24px}#acts button{flex:1 1 90px;max-width:180px;min-height:46px;font-weight:600}
 #stop{background:var(--badbg);border-left:4px solid var(--bad);border-radius:10px;padding:14px;margin-top:24px}#stop p{margin:0 0 12px}
@@ -36,7 +37,7 @@ th,td{text-align:right;padding:6px 3px;border-top:1px solid var(--line)}thead th
 tr.you td{font-weight:700}.bad{color:var(--bad)}.good{color:var(--good)}
 ol{list-style:none;margin:0;padding:0;font-size:15px}li{padding:3px 0;display:flex;justify-content:space-between;gap:10px}li.st{color:var(--soft);font-size:13px;padding-top:10px}li.st:first-child{padding-top:0}
 li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
-#stats{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 24px;font-size:14px;color:var(--soft)}#stats b{color:var(--ink)}
+#stats{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 24px;font-size:14px;color:var(--soft);align-items:center}#stats button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}#stats b{color:var(--ink)}
 @media(max-width:740px){main{grid-template-columns:minmax(0,1fr);padding:10px;gap:10px}.c{width:54px;height:76px}.cards{gap:6px}section{padding:14px}h1{flex-basis:100%}}
 </style>
 <script>try { document.documentElement.dataset.theme = localStorage.getItem('td27-theme') || 'dark'; } catch { document.documentElement.dataset.theme = 'dark'; }</script>
@@ -53,6 +54,7 @@ li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
 <div id="stats" role="group" aria-label="Session"></div>
 <section aria-label="Table">
   <div id="last" role="status"></div>
+  <div id="note" role="status" hidden></div>
   <div class="row"><strong id="oppName">Solver</strong><span class="soft" id="oppDrew"></span></div>
   <div class="cards" id="opp"></div>
   <div id="mid"><div id="pot"></div><p id="msg" role="status"></p></div>
@@ -78,15 +80,26 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 let g = null, thrown = new Set(), busy = false, pending = null, reviews = [];
 const zero = { hands: 0, won: 0, made: 0, lost: 0, blunders: 0 };
 let stats = { ...zero, ...load('td27-stats', {}) };
+const resetStats = el('button', '', 'Reset'); resetStats.setAttribute('aria-label', 'Reset session stats');
+resetStats.onclick = () => { if (!confirm('Set your session stats back to zero?')) return; stats = { ...zero }; save('td27-stats', stats); draw(); };
 
-async function call(path, body) {
-  const r = await fetch('/api/' + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  const j = await r.json(); if (!r.ok) throw new Error(j.error); return j;
-}
+const worker = new Worker('worker.js', { type: 'module' }), waiting = new Map(); let asked = 0;
+worker.onmessage = ({ data }) => {
+  if (data.size) {
+    if (g) return;
+    const mb = (x) => Math.round(x / 1e6);
+    $('last').replaceChildren(el('b', '', 'Loading the solve…'), el('span', '', data.old ? 'Already on this device.' : `${mb(data.got)} of ${mb(data.size)} MB. Only your first visit downloads it.`));
+    return;
+  }
+  const { yes, no } = waiting.get(data.n); waiting.delete(data.n);
+  if (data.error) no(new Error(data.error)); else yes(data.value);
+};
+worker.onerror = () => { for (const { no } of waiting.values()) no(new Error('This browser cannot run the trainer. Try an up-to-date Chrome, Edge, Firefox or Safari.')); waiting.clear(); };
+function call(name, body) { return new Promise((yes, no) => { asked += 1; waiting.set(asked, { yes, no }); worker.postMessage({ n: asked, name, body }); }); }
 async function run(work, note) {
   if (busy) return;
   busy = true; $('msg').textContent = note; draw();
-  try { await work(); busy = false; draw(); } catch (e) { busy = false; draw(); $('msg').textContent = e instanceof TypeError ? 'The trainer is not running. Start it again, then deal a new hand.' : e.message; }
+  try { await work(); busy = false; draw(); } catch (e) { busy = false; draw(); $('msg').textContent = e.message; if (!g) $('last').replaceChildren(el('b', '', 'Not loaded')); }
 }
 const deal = () => run(async () => {
   const seat = $('seat').value; g = await call('new', { seat: seat === '' ? null : Number(seat) });
@@ -98,7 +111,7 @@ function act(a, force = false) {
   if (!(g.stage & 1)) keep = 0;
   const retrying = reviews.length && reviews.at(-1).open;
   return run(async () => {
-    const next = await call('act', { id: g.id, a, keep, force, stop: $('stopOn').checked, line: Number($('line').value) });
+    const next = await call('act', { a, keep, force, stop: $('stopOn').checked, line: Number($('line').value) });
     const { review } = next;
     if (review) {
       review.at = g.log.length;
@@ -120,7 +133,7 @@ function cardEl(c, i, live) {
   return e;
 }
 function draw() {
-  $('stats').replaceChildren(...[['Hands', stats.hands], ['Won', `${signed(stats.won)} bb`], ['EV lost per decision', `${bb(stats.made ? stats.lost / stats.made : 0)} bb`], ['Blunders', `${stats.blunders} of ${stats.made}`]].map(([k, v]) => { const d = el('span', '', `${k} `); d.append(el('b', '', v)); return d; }));
+  $('stats').replaceChildren(...[['Hands', stats.hands], ['Won', `${signed(stats.won)} bb`], ['EV lost per decision', `${bb(stats.made ? stats.lost / stats.made : 0)} bb`], ['Blunders', `${stats.blunders} of ${stats.made}`]].map(([k, v]) => { const d = el('span', '', `${k} `); d.append(el('b', '', v)); return d; }), ...(stats.made ? [resetStats] : []));
   $('fresh').disabled = busy;
   const acts = $('acts'); acts.replaceChildren(); $('stop').hidden = pending === null; acts.hidden = pending !== null;
   const add = (text, f, main, off) => { const b = el('button', main ? 'main' : '', text); b.disabled = busy || off; b.onclick = f; acts.append(b); };
@@ -143,9 +156,11 @@ function draw() {
     else for (const o of g.options) add(o.label, () => act(o.a), false);
   } else {
     const r = reviews.at(-1).open ? shown : null;
-    $('stop').firstElementChild.textContent = r ? `That's a blunder: it gives up about ${bb(r.loss)} bb. The best play was ${r.opts[r.best].label.toLowerCase()}.` : '';
+    $('stop').firstElementChild.textContent = !r ? '' : r.wrongCards ? `${wrongCards(r)} That's a blunder: it gives up about ${bb(r.loss)} bb.` : `That's a blunder: it gives up about ${bb(r.loss)} bb. The best play was ${r.opts[r.best].label.toLowerCase()}.`;
     $('retry').disabled = $('anyway').disabled = busy;
   }
+  const prev = reviews.at(-1); $('note').hidden = !prev?.wrongCards || pending !== null;
+  if (!$('note').hidden) $('note').textContent = `${wrongCards(prev)} That cost about ${bb(prev.loss)} bb.`;
   const log = $('log'); log.replaceChildren(); let stage = -1;
   g.log.forEach((e, i) => {
     if (e.stage !== stage) { stage = e.stage; log.append(el('li', 'st', STAGE[stage])); }
@@ -160,6 +175,10 @@ function say(e) {
   if (e.draw === undefined) return `${who} ${you ? e.label.replace(/s$/, '') : e.label}`;
   return e.draw ? `${who} ${you ? 'draw' : 'draws'} ${e.draw}` : `${who} ${you ? 'stand' : 'stands'} pat`;
 }
+function wrongCards(r) {
+  const held = (o) => r.cards.filter((c, i) => o.keep >> i & 1).map((c) => R[c >> 2]).join('') || 'nothing';
+  return `Right number of cards, but the wrong ones: keep ${held(r.opts[r.ref])}, not ${held(r.opts[r.chosen])}.`;
+}
 let shown = null;
 function blunder(r) { return !r.common && r.loss >= Number($('line').value); }
 function showReview(r) {
@@ -168,8 +187,8 @@ function showReview(r) {
   box.className = ''; $('revTitle').textContent = STAGE[r.stage];
   box.replaceChildren(el('div', 'soft', `You held ${r.cards.map(name).join(' ')}`));
   if (r.thin) { box.append(el('p', '', 'This line is too rare to grade.')); return; }
-  const verdict = r.chosen === r.best ? 'Best play.' : r.common ? `Fine: the solver makes this play ${Math.round(r.opts[r.chosen].freq * 100)}% of the time.${r.loss >= 0.05 ? ' Your exact cards price it a little differently, so it is not counted against you.' : ''}` : !r.loss || r.loss < 0.05 ? 'Fine: as good as the best play, near enough.' : `Gives up about ${bb(r.loss)} bb.`;
-  box.append(el('p', r.loss >= 0.05 && !r.common ? 'bad' : 'good', verdict));
+  const verdict = r.wrongCards ? `${wrongCards(r)} Gives up about ${bb(r.loss)} bb.` : r.chosen === r.best ? 'Best play.' : r.common ? `Fine: the solver makes this play ${Math.round(r.opts[r.chosen].freq * 100)}% of the time.${r.loss >= 0.05 ? ' Your exact cards price it a little differently, so it is not counted against you.' : ''}` : !r.loss || r.loss < 0.05 ? 'Fine: as good as the best play, near enough.' : `Gives up about ${bb(r.loss)} bb.`;
+  box.append(el('p', (r.loss >= 0.05 || r.wrongCards) && !r.common ? 'bad' : 'good', verdict));
   const t = el('table'), h = el('thead'), hr = el('tr'), b = el('tbody');
   for (const x of ['Option', 'Solver plays', 'EV (bb)', 'vs best']) hr.append(el('th', '', x));
   h.append(hr); t.append(h, b); const top = r.opts[r.best].ev;

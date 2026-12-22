@@ -1,9 +1,10 @@
 /**
  * Plays heads-up limit 2-7 triple draw against the GPU solve, and prices decisions.
  *
- * The strategy tables are the ones gpu/td27.cu exports with --pack:
- *   .gto   the average strategy, which the opponent plays;
- *   .hero  a player trained against it on every line, which plays out the rest of
+ * It runs in a browser or in node; trainer/pack.js makes its data from the tables
+ * gpu/td27.cu exports with --pack:
+ *   gto    the average strategy, which the opponent plays;
+ *   hero   a player trained against it on every line, which plays out the rest of
  *          the hand when a decision is priced. The average strategy cannot do that
  *          job: it has never practised what follows an action it does not take.
  *
@@ -13,8 +14,6 @@
  *
  * Seat 0 is the big blind, seat 1 the button. The indexing mirrors slot() there.
  */
-import { readFileSync } from 'node:fs';
-
 const NO = -99;
 const PRE = {
   who: [1, 0, 0, 1, 0, 1, 0, 1],
@@ -44,11 +43,22 @@ export const actionsAt = (stage) => (stage & 1 ? 6 : 3);
 const roundAt = (stage) => (stage ? POST : PRE);
 const min = (a, b) => (a < b ? a : b);
 
+/** Decisions at each stage, and where each stage's packed tables sit. */
+export function layout({ NC, B3, B4, B6 }) {
+  const count = [8 * NC, 7 * LINES * NC, 250 * LINES * NC, 1575 * LINES * B3, 36000 * LINES * B4, 86400 * B4, 1296000 * B6];
+  // gto: a byte an action early on, where it is shown; later 4 bits an action, with
+  // the third betting action implied. hero: the action, in 4 bits or 2.
+  let at = 0; const put = (n) => { const x = [at, at + n]; at += n; return x; };
+  const gto = count.map((n, i) => put(i < 3 ? n * actionsAt(i) : i & 1 ? n * 3 : n));
+  const hero = count.map((n, i) => put(Math.ceil(n / (i & 1 ? 2 : 4))));
+  return { count, gto, hero, total: at };
+}
+
 export class Solve {
-  constructor(absPath, base) {
-    const f = readFileSync(absPath);
-    const u16 = (from, n) => new Uint16Array(f.buffer.slice(f.byteOffset + from, f.byteOffset + from + 2 * n));
-    const [NC, B3, B4, B6] = [0, 4, 8, 12].map((i) => f.readUInt32LE(i));
+  /** `abs` is gpu/abs.bin, `data` the packed solve. */
+  constructor(abs, data) {
+    const u16 = (from, n) => new Uint16Array(abs.buffer.slice(abs.byteOffset + from, abs.byteOffset + from + 2 * n));
+    const [NC, B3, B4, B6] = new Uint32Array(abs.buffer.slice(abs.byteOffset, abs.byteOffset + 16));
     Object.assign(this, { NC, B3, B4, B6 });
     let at = 16;
     const take = (n) => { const t = u16(at, n); at += 2 * n; return t; };
@@ -57,16 +67,12 @@ export class Solve {
     this.b3 = take(NC);
     this.b4 = take(NC);
     this.b6 = take(NC);
-    this.keep = new Uint8Array(f.subarray(at, at + 18 * NC));
+    this.keep = abs.slice(at, at + 18 * NC);
 
-    const n = [8 * NC, 7 * LINES * NC, 250 * LINES * NC, 1575 * LINES * B3, 36000 * LINES * B4, 86400 * B4, 1296000 * B6];
-    this.off = [0];
-    n.forEach((x, i) => this.off.push(this.off[i] + x * actionsAt(i)));
-    this.gto = readFileSync(`${base}.gto`);
-    this.hero = readFileSync(`${base}.hero`);
-    for (const t of [this.gto, this.hero]) {
-      if (t.length !== this.off[7]) throw new Error(`the solve does not match abs.bin: ${t.length} bytes, wanted ${this.off[7]}`);
-    }
+    const where = layout(this);
+    if (data.length !== where.total) throw new Error(`the solve does not match abs.bin: ${data.length} bytes, wanted ${where.total}`);
+    this.gto = where.gto.map(([x, y]) => data.subarray(x, y));
+    this.hero = where.hero.map(([x, y]) => data.subarray(x, y));
     this.p = new Float64Array(6);
     this.w = new Uint8Array(10);
     this.seed = (Math.random() * 2 ** 31) | 0;
@@ -105,7 +111,7 @@ export class Solve {
       case 5: i = ((s.key * 400 + s.d1 * 16 + s.d2) * 6 + min(node, 5)) * this.B4 + this.b4[cls]; break;
       default: i = (((s.key * 400 + s.d1 * 16 + s.d2) * 9 + s.d3) * 10 + node) * this.B6 + this.b6[cls];
     }
-    return this.off[stage] + i * actionsAt(stage);
+    return i;
   }
 
   legal(stage, node) {
@@ -117,9 +123,18 @@ export class Solve {
 
   /** Fills this.p. False where the table was never visited, and play is uniform. */
   probs(t, s, stage, node, cls) {
-    const at = this.slot(s, stage, node, cls); const n = actionsAt(stage); const m = this.legal(stage, node);
+    const at = this.slot(s, stage, node, cls); const n = actionsAt(stage); const m = this.legal(stage, node); const u = t[stage];
     const { p } = this; let z = 0; let k = 0;
-    for (let a = 0; a < n; a += 1) { const v = m >> a & 1 ? t[at + a] : 0; p[a] = v; z += v; k += m >> a & 1; }
+    if (t === this.hero) {
+      const c = stage & 1 ? u[at >> 1] >> ((at & 1) << 2) & 15 : u[at >> 2] >> ((at & 3) << 1) & 3;
+      for (let a = 0; a < n; a += 1) p[a] = 0;
+      if (c) { p[c - 1] = 1; z = 1; }
+    } else if (stage < 3) for (let a = 0; a < n; a += 1) p[a] = u[at * n + a];
+    else if (stage & 1) for (let a = 0; a < 3; a += 1) { const b = u[at * 3 + a]; p[2 * a] = b >> 4; p[2 * a + 1] = b & 15; } else {
+      const b = u[at]; const seen = b !== 255; p[0] = seen ? b >> 4 : 0; p[1] = seen ? b & 15 : 0; p[2] = seen ? 15 - p[0] - p[1] : 0;
+    }
+    z = 0;
+    for (let a = 0; a < n; a += 1) { if (!(m >> a & 1)) p[a] = 0; else k += 1; z += p[a]; }
     for (let a = 0; a < n; a += 1) p[a] = z ? p[a] / z : m >> a & 1 ? 1 / k : 0;
     return z > 0;
   }
@@ -339,10 +354,14 @@ export class Deal {
    * solver's. Each option meets the same opponents and the same luck, so the
    * differences are far steadier than the values. Stops once `loss` is clear of
    * `line`, or as steady as it needs to be.
+   *
+   * `ref` is the option the loss is measured from. That is the best one, unless the
+   * player drew a number the solve often draws but threw other cards: then it is the
+   * solve's own version of that draw, so only the choice of cards is judged.
    */
   grade(a, keep, line = 0.25, most = 80000) {
     const { v, me } = this; const mine = [...this.hands[me]]; const opts = this.options();
-    let chosen = opts.findIndex((o) => o.a === a);
+    let chosen = opts.findIndex((o) => o.a === a); const same = chosen; const usual = (opts[same].freq ?? 0) >= COMMON;
     if (this.s.stage & 1) {
       const ranks = (m) => mine.filter((c, i) => m >> i & 1).map((c) => c >> 2).join();
       if (ranks(opts[chosen].keep) !== ranks(keep)) {
@@ -350,12 +369,12 @@ export class Deal {
         chosen = opts.length - 1;
       }
     }
-    if (this.n < 200) return { opts, chosen, best: chosen, loss: 0, se: 0, common: false, thin: true };
+    if (this.n < 200) return { opts, chosen, best: chosen, ref: chosen, loss: 0, se: 0, common: false, wrongCards: false, thin: true };
 
     const cum = new Float64Array(this.n); let z = 0;
     for (let i = 0; i < this.n; i += 1) { z += this.wt[i]; cum[i] = z; }
     const k = opts.length; const sum = new Float64Array(k); const cross = new Float64Array(k * k); const x = new Float64Array(k);
-    const batch = 10000; let n = 0; let best = 0; let loss = 0; let se = 1; const real = v.seed;
+    const batch = 10000; let n = 0; let best = 0; let ref = 0; let loss = 0; let se = 1; const real = v.seed;
     while (n < most) {
       const shift = Math.random(); let i = 0;
       for (let b = 0; b < batch; b += 1) {
@@ -374,15 +393,18 @@ export class Deal {
       n += batch;
       best = 0;
       for (let j = 1; j < k; j += 1) if (sum[j] > sum[best]) best = j;
-      const p = min(best, chosen); const q = best + chosen - p;
-      loss = (sum[best] - sum[chosen]) / n;
+      ref = opts[chosen].own && usual ? same : best;
+      const p = min(ref, chosen); const q = ref + chosen - p;
+      loss = (sum[ref] - sum[chosen]) / n;
       const sq = (cross[p * k + p] + cross[q * k + q] - 2 * cross[p * k + q]) / n - loss * loss;
       se = Math.sqrt(Math.max(0, sq) / n);
       if (n >= 20000 && (Math.abs(loss - line) > 3 * se || se < 0.01)) break;
     }
     v.seed = real;
     opts.forEach((o, j) => { o.ev = sum[j] / n; });
-    return { opts, chosen, best, loss: loss > 2 * se ? loss : 0, se, n, common: (opts[chosen].freq ?? 0) >= COMMON };
+    if (loss <= 2 * se) loss = 0;
+    const wrongCards = !!opts[chosen].own && opts[ref].a === a && loss >= 0.02;
+    return { opts, chosen, best, ref, loss, se, n, common: (opts[chosen].freq ?? 0) >= COMMON, wrongCards };
   }
 }
 

@@ -46,20 +46,28 @@ and `--br-passes`. Short solves fold too much, so do not read one as a range.
 | 23.5B | 79.1% | 85.6% | 14.8 |
 | 94B | 83.8% | 89.6% | 0.7 |
 
+That 0.7 is inside the solver's own hand groups. A player who sees exact cards, picking
+each action by looking one step ahead, wins at least 15 bb/100 a seat more than the
+solve expects (2,703 hands, +- 1.2). Nearly all of it comes after the first draw, from
+the grouping; its choices before the first draw gain 0.07 +- 0.08.
+
 The first used 40 x 12 responder passes and the second 60 x 20. Capping draws at
 3, 3 and 2 cost the big blind about four points of defence.
 
 ## Trainer
 
-    npm run trainer        # then open http://localhost:5280
-
 Deals random heads-up hands, plays the other seat from the solve, and prices each
 decision by playing the hand out against the hands the opponent would really hold.
-It needs `gpu/abs.bin` and the solve in compact form, two files of 744 MB:
+It runs entirely in the browser; the solve is a 192 MB download, kept after the
+first visit where the browser allows it.
 
     gpu/td27 --load final.avg --br-steps 60 --br-passes 20 --pack solves/heads-up
+    npm run trainer:pack       # shrinks it from 1.5 GB into solves/web
+    npm run trainer            # http://localhost:5280
+    npm run trainer:publish    # replaces the gh-pages branch, which GitHub Pages serves
 
-`.gto` is the average strategy, which the opponent plays. `.hero` is a player trained
-against it on every line, which plays out the rest of the hand when a decision is
-priced. The average strategy cannot do that: it has never practised what follows an
-action it does not take. `test/trainer.test.js` checks the trainer against the solve.
+`--pack` writes two tables. `.gto` is the average strategy, which the opponent plays.
+`.hero` is a player trained against it on every line, which plays out the rest of the
+hand when a decision is priced. The average strategy cannot do that: it has never
+practised what follows an action it does not take. `test/trainer.test.js` checks the
+trainer against the solve.

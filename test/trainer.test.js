@@ -1,16 +1,18 @@
 /**
  * The trainer must agree with the GPU solve it plays. Skipped where the exported
- * solve is not on disk: td27 --load final.avg --pack solves/heads-up makes it.
+ * solve is not on disk: td27 --load final.avg --pack solves/heads-up makes it, and
+ * node trainer/pack.js shrinks it to what is tested here.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Solve, Deal, selfPlay } from '../trainer/engine.js';
+import { unpack } from '../trainer/pack.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const ready = ['gpu/abs.bin', 'solves/heads-up.gto', 'solves/heads-up.hero', 'solves/heads-up.csv'].every((f) => existsSync(root + f));
-const solve = ready ? new Solve(`${root}gpu/abs.bin`, `${root}solves/heads-up`) : null;
+const ready = ['solves/web/manifest.json', 'solves/heads-up.csv'].every((f) => existsSync(root + f));
+const solve = ready ? new Solve(...unpack(`${root}solves/web`)) : null;
 const opt = { skip: !ready };
 const cards = (t) => t.split(' ').map((c) => '23456789TJQKA'.indexOf(c[0]) * 4 + 'shdc'.indexOf(c[1])).sort((a, b) => a - b);
 const popcount = (x) => { let n = 0; for (let v = x >>> 0; v; v &= v - 1) n += 1; return n; };
@@ -82,4 +84,16 @@ test('throwing away a made seven is a blunder, standing pat is not', opt, () => 
 test('a play the solve makes often is marked as common', opt, () => {
   const d = new Deal(solve, 1, cards('2s 3h 4d 7c 8s'));
   assert.equal(d.grade(2, 0).common, true); assert.equal(d.grade(0, 0).common, false);
+});
+
+test('the right number of cards but the wrong ones is noticed', opt, () => {
+  let d;
+  do { d = new Deal(solve, 1, cards('2s 3h 4d 7c Ks')); d.apply(2, 0); d.advance(); } while (d.over || d.s.stage !== 1);
+  const right = d.grade(1, 0b01111); const wrong = d.grade(1, 0b10111);
+  console.log(`throwing the seven instead of the king costs ${wrong.loss.toFixed(2)}`);
+  assert.equal(right.wrongCards, false); assert.ok(right.loss < 0.05);
+  assert.equal(wrong.wrongCards, true); assert.ok(wrong.loss > 0.25);
+  assert.equal(wrong.opts[wrong.ref].keep, 0b01111); assert.equal(wrong.opts[wrong.chosen].keep, 0b10111);
+  // The wrong number is a different mistake.
+  assert.equal(d.grade(3, 0b00011).wrongCards, false);
 });

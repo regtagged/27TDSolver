@@ -60,7 +60,7 @@ struct Rng { u64 s;
   float uni() { return (next() >> 8) * (1.0f / 16777216.0f); }
   int below(int n) { return (int)(((u64)next() * n) >> 32); } };
 struct Hand { uint8_t c[5]; uint16_t cls; u64 gone; uint8_t bin = 0; };   // gone: every card this player has held; bin: how well they block
-struct Pub { int pre = 0, r1 = 0, d1 = 0, d2 = 0, d3 = 0, key = 0; float c = 0; };
+struct Pub { int pre = 0, r1 = 0, d1 = 0, d2 = 0, d3 = 0, key = 0; float c = 0; int r2 = 0; };   // r2: the exact line before the last draw
 struct Move { uint8_t stage, node, seat, a; Pub at; };
 
 static void classify(Hand &h) {
@@ -91,7 +91,14 @@ static int cat1(int k) { return k < 2 ? 0 : k == 2 ? 1 : 2; }                   
 static int cats(const Pub &s) { return cat1(s.d1 / 5) * 3 + cat1(s.d1 % 5); }
 static u64 fullOff(int st) { u64 n[STAGES] = { 24ull * NC, 18ull * 6 * NC, 75ull * FROWS * NC, 675ull * 5 * 6 * NC, 3888ull * FROWS * NC, 5184ull * 4 * 6 * NC, 46656ull * FROWS * FB }, z = 0; for (int i = 0; i < st; i++) z += n[i]; return z; }
 static u64 fullSpot(const Pub &s, int st) { switch (st) { case 0: return 0; case 1: return s.pre * 6; case 2: return s.pre * 25 + s.d1; case 3: return ((s.pre * 25 + s.d1) * 9 + s.r1) * 5; case 4: return ((s.pre * 9 + s.r1) * 9 + cats(s)) * 16 + s.d2; case 5: return ((s.key * 9 + cats(s)) * 16 + s.d2) * 4; default: return ((s.key * 9 + cats(s)) * 16 + s.d2) * 9 + s.d3; } }
+// full.cu --resolve: everything after the first draw with no history merged, a block for each raise
+// line and pair of first draws, one byte a chance.
+static const uint8_t *lateP = nullptr;
+static u64 lateOff(int st) { const u64 n[STAGES] = { 0, 0, 26ull * NC, 45ull * 6 * NC, 144ull * 26 * NC, 5184ull * 6 * NC, 11664ull * 26 * FB }; u64 z = 0; for (int i = 0; i < st; i++) z += n[i]; return z; }
+static u64 lateSpot(const Pub &s, int st, int node) { int k = node - 1, i4 = s.r1 * 16 + s.d2, i5 = i4 * 9 + s.r2; switch (st) { case 2: return 0; case 3: return node ? 9 + s.r1 * 4 + std::min(k, 3) : s.r1; case 4: return i4; case 5: return node ? 1296 + i5 * 3 + std::min(k, 2) : i5; default: return i5 * 9 + s.d3; } }
 static void strategy(const Pub &s, int st, int node, int cls, float *p) {
+  if (lateP && !OLD && st > 1) { const int W = st == 6 ? FB : NC, h = st == 6 ? fullB[cls] : cls, n = st & 1 ? 6 : 3; const uint8_t *t = lateP + (u64)(s.pre * 25 + s.d1) * lateOff(7) + lateOff(st) + lateSpot(s, st, node) * (st & 1 ? 6 : FROWS) * W; float z = 0;
+    for (int a = 0; a < n; a++) { int row = st & 1 ? a : FROW[node][a]; p[a] = row < 0 ? 0 : t[(u64)row * W + h]; z += p[a]; } if (z > 0) { for (int a = 0; a < n; a++) p[a] /= z; return; } }
   if (fullP && !OLD) { int W = st == 6 ? FB : NC, h = st == 6 ? fullB[cls] : cls, n = st & 1 ? 6 : 3; u64 at = fullSpot(s, st); if (st & 1) at += node ? 1 + std::min(node - 1, st == 1 ? 4 : st == 3 ? 3 : 2) : 0;
     const uint16_t *t = fullP + fullOff(st) + at * (st & 1 ? 6 : st ? FROWS : 0) * W; int m = legal(st, node), k = 0; float z = 0;
     for (int a = 0; a < n; a++) { int row = st & 1 ? a : st ? FROW[node][a] : node * 3 + a; p[a] = (m >> a & 1) ? t[(u64)row * W + h] : 0; z += p[a]; k += m >> a & 1; } for (int a = 0; a < n; a++) p[a] = z > 0 ? p[a] / z : (m >> a & 1) ? 1.f / k : 0; return; }
@@ -100,7 +107,7 @@ static void strategy(const Pub &s, int st, int node, int cls, float *p) {
   for (int a = 0; a < n; a++) p[a] = z > 1e-20f ? p[a] / z : (m >> a & 1) ? 1.f / k : 0; }
 static int pick(const float *p, int n, float u) { int last = 0; for (int a = 0; a < n; a++) if (p[a] > 0) { last = a; u -= p[a]; if (u < 0) return a; } return last; }
 static void endRound(Pub &s, int st, int line) { const Round &r = st ? POST : PRE; s.c += r.linePay[line] * (st >= 4 ? 2.f : 1.f);
-  if (st == 0) s.pre = line - 1; else if (st == 2) s.r1 = line; else if (st == 4) s.key = r.lineAggr[line] ? 6 + ((int)s.c - 3) * 2 + 1 + r.lineAggr[line] : (int)s.c - 1; }
+  if (st == 0) s.pre = line - 1; else if (st == 2) s.r1 = line; else if (st == 4) s.r2 = line, s.key = r.lineAggr[line] ? 6 + ((int)s.c - 3) * 2 + 1 + r.lineAggr[line] : (int)s.c - 1; }
 static void setDraws(Pub &s, int d, int bb, int btn) { if (d == 0) s.d1 = std::min(bb, 4) * 5 + std::min(btn, 4); else if (d == 1) s.d2 = std::min(bb, 3) * 4 + std::min(btn, 3); else s.d3 = std::min(bb, 2) * 3 + std::min(btn, 2); }
 
 // One hand of the stored strategy against itself, up to the final round. False if it ends sooner.
@@ -360,7 +367,7 @@ static void buildTail(const std::vector<Move> &log, const Pub &s, int parts, Rng
 }
 
 static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-static bool loadAll(const std::string &abs, const std::string &load) {
+static bool loadOne(const std::string &abs, const std::string &load) {
   FILE *f = fopen(abs.c_str(), "rb"); if (!f) { fprintf(stderr, "cannot open %s\n", abs.c_str()); return false; }
   uint32_t H[4]; auto need = [&](size_t got, size_t want) { if (got != want) { fprintf(stderr, "abs.bin is short\n"); exit(1); } }; need(fread(H, 4, 4, f), 4); NC = H[0]; B3 = H[1]; B4 = H[2]; B6 = H[3];
   auto rd = [&](std::vector<uint16_t> &v, size_t n) { v.resize(n); need(fread(v.data(), 2, n, f), n); }; rd(cid, 12376); rd(str, NC); rd(bk3, NC); rd(bk4, NC); rd(bk6, NC); keepT.resize(18 * NC); need(fread(keepT.data(), 1, 18 * NC, f), 18 * NC); fclose(f);
@@ -374,6 +381,10 @@ static bool loadAll(const std::string &abs, const std::string &load) {
 
   return true;
 }
+// "a.bin+b.late" is a strategy and its unmerged late streets.
+static bool loadAll(const std::string &abs, const std::string &load) {
+  size_t at = load.find('+'); if (!loadOne(abs, load.substr(0, at))) return false; if (at == std::string::npos) return true; std::string x = load.substr(at + 1); int fd = open(x.c_str(), O_RDONLY); struct stat sb; if (!fullP || fd < 0 || fstat(fd, &sb) || (u64)sb.st_size != 75 * lateOff(7)) { fprintf(stderr, "%s does not go with this strategy\n", x.c_str()); return false; }
+  const void *m = mmap(nullptr, sb.st_size, PROT_READ, MAP_SHARED, fd, 0); if (m == MAP_FAILED) return false; lateP = (const uint8_t *)m; return true; }
 #ifndef LAST_LIBRARY   // deep.cu includes this file for its ranges, tables and tests
 int main(int argc, char **argv) {
   std::string abs = "gpu/abs.bin", load, out; int from = 6, spots = 200, iters = 400, parts = 100000, threads = std::thread::hardware_concurrency(), pairs = 400000; u64 seed = 1;

@@ -16,7 +16,8 @@ enum { TERMS = 17, PASS_TRAIN = 0, PASS_VALUE = 1, PASS_BEST = 2, THREADS = 256 
 
 // Terminals of a betting round: 9 lines that end it, then 8 folds.
 struct Tree { int who[10], next[10][3]; float linePay[9], foldPay[8]; int foldBy[8]; };   // next: node, or 100 + terminal, or -99
-struct Geo { int K, NC, NV, BN, SG, BG, nk, no, ne; const uint16_t *kept; const float *suited; const uint8_t *low, *cards;
+struct Geo { int K, NC, NV, BN, SG, BG, nk, no, ne; const uint16_t *kept; const float *suited; const uint8_t *low, *cards, *ok;   // ok: ways to keep cards a best opponent may use, or null
+ 
   const uint32_t *oneAt, *inAt, *outAt; const Entry *one, *outE; const uint32_t *inK; const float *inP; };
 __constant__ Tree TR; __constant__ Geo G;
 
@@ -83,7 +84,7 @@ __global__ void drawWorth(Pick L, const float *val, int from, int cnt) {   // wh
 __global__ void drawUp(Pick L, const float *val, int mode, int from, int cnt, float w) {
   size_t id = blockIdx.x * (size_t)blockDim.x + threadIdx.x; if (id >= (size_t)cnt * G.NV) return; int j = id / G.NV, v = id % G.NV, h = v / G.BN, b = v % G.BN, i = from + j; const float *V = val + (size_t)i * G.K * G.NV, *hold = L.hold + (size_t)j * (G.K - 2) * 2 * G.nk * G.BN; float u[32], p[32]; size_t at = (size_t)i * 32 * G.NV + v; normal(mode ? L.avg + at : L.reg + at, mode ? L.reg + at : nullptr, G.NV, 32, -1, p); float x = 0, best = -1e30f;
   for (int m = 0; m < 32; m++) { int c = min(G.BN - 1, b + G.low[h * 32 + m]); if (m == 31) u[m] = V[v]; else if (G.cards[G.kept[h * 32 + m]] == 4) { int q = 0; while (m >> q & 1) q++; float z = 0; for (uint32_t e = G.oneAt[h * 5 + q]; e < G.oneAt[h * 5 + q + 1]; e++) z += G.one[e].p * V[(size_t)G.NV + G.one[e].to * G.BN + c]; u[m] = z; }
-    else { int d = min(G.K - 1, 5 - G.cards[G.kept[h * 32 + m]]); const float *H = hold + (size_t)(d - 2) * 2 * G.BN * G.nk; float z = 0; for (int S = m; S < 32; S = (S + 1) | m) { float g = share(m, S); if (S == 31) { z += g * V[(size_t)d * G.NV + h * G.BN + c]; continue; } int t = G.kept[h * 32 + S]; float f = S ? G.suited[h * 32 + S] : 0; z += g * (f * H[(c * 2 + 1) * G.nk + t] + (1 - f) * H[c * 2 * G.nk + t]); } u[m] = z; } x += p[m] * u[m]; best = fmaxf(best, u[m]); }
+    else { int d = min(G.K - 1, 5 - G.cards[G.kept[h * 32 + m]]); const float *H = hold + (size_t)(d - 2) * 2 * G.BN * G.nk; float z = 0; for (int S = m; S < 32; S = (S + 1) | m) { float g = share(m, S); if (S == 31) { z += g * V[(size_t)d * G.NV + h * G.BN + c]; continue; } int t = G.kept[h * 32 + S]; float f = S ? G.suited[h * 32 + S] : 0; z += g * (f * H[(c * 2 + 1) * G.nk + t] + (1 - f) * H[c * 2 * G.nk + t]); } u[m] = z; } x += p[m] * u[m]; if (!G.ok || G.ok[h * 32 + m]) best = fmaxf(best, u[m]); }
   if (mode == PASS_TRAIN) { float r = L.in[(size_t)(i / L.div) * G.NV + v]; for (int m = 0; m < 32; m++) { float &R = L.reg[at + (size_t)m * G.NV]; R = fmaxf(0.f, R + u[m] - x); L.avg[at + (size_t)m * G.NV] += w * r * p[m]; } }
   L.out[(size_t)i * G.NV + v] = mode == PASS_BEST ? best : x; }
 __global__ void addDraws(const float *from, float *to, int n) { size_t id = blockIdx.x * (size_t)blockDim.x + threadIdx.x; if (id >= (size_t)n * G.NV) return; int i = id / G.NV, h = id % G.NV; float x = 0; for (int k = 0; k < G.K; k++) x += from[((size_t)i * G.K + k) * G.NV + h]; to[(size_t)i * G.NV + h] = x; }
@@ -123,6 +124,7 @@ struct Gpu { std::vector<Level> L; float *root[2], *scratch, *hold;
   double worth(int me, int mode, const Vec &r) { auto v = fetch(run(0, me, mode, 0), NV); double x = 0; for (int h = 0; h < NV; h++) x += (double)v[h] * r[h]; return x; }
 };
 
+static bool KEEPS = false;
 static void setup(int low) {
   Tree t{}; int folds = 0; for (int n = 0; n < 10; n++) { t.who[n] = POST.who[n]; for (int a = 0; a < 3; a++) { int x = POST.next[n][a]; if (x == -1) { t.foldPay[folds] = POST.foldPay[n]; t.foldBy[folds] = POST.who[n]; x = 100 + 9 + folds++; } else if (x < -1 && x != -99) x = 100 - x - 2; t.next[n][a] = x; } } for (int l = 0; l < 9; l++) t.linePay[l] = POST.linePay[l];
   if (folds != 8) { fprintf(stderr, "%d folds\n", folds); exit(1); }
@@ -130,6 +132,7 @@ static void setup(int low) {
   for (int f = 0; f < 2; f++) for (int k = 0; k < D.n; k++) { for (auto &e : D.out[f][k]) { outE.push_back(e); if (D.cards[k] < 5) inAt[e.to + 1]++; } outAt.push_back(outE.size()); } for (int i = 0; i < NC; i++) inAt[i + 1] += inAt[i]; inK.resize(inAt[NC]); inP.resize(inAt[NC]); { auto at = inAt; for (int f = 0; f < 2; f++) for (int k = 0; k < D.n; k++) if (D.cards[k] < 5) for (auto &e : D.out[f][k]) { int x = at[e.to]++; inK[x] = f * D.n + k; inP[x] = e.p; } }
   std::vector<uint8_t> cards(D.cards.begin(), D.cards.end()), lw(NC * 32); for (int h = 0; h < NC; h++) for (int m = 0; m < 32; m++) { int n = 0; for (int i = 0; i < 5; i++) n += !(m >> i & 1) && D.rank[h * 5 + i] < low; lw[h * 32 + m] = n; }
   g.kept = upload(D.kept); g.suited = upload(D.suited); g.low = upload(lw); g.cards = upload(cards); g.oneAt = upload(D.at); g.one = upload(D.one); g.outAt = upload(outAt); g.outE = upload(outE); g.inAt = upload(inAt); g.inK = upload(inK); g.inP = upload(inP);
+  g.ok = nullptr; if (KEEPS) { std::vector<uint8_t> ok(NC * 32, 0); for (int h = 0; h < NC; h++) for (int d = 1; d < 3; d++) { ok[h * 32 + 31] = 1; for (int k = 1; k < 6; k++) ok[h * 32 + keepT[(d * NC + byStr[h]) * 6 + k]] = 1; } g.ok = upload(ok); }
   CK(cudaMemcpyToSymbol(TR, &t, sizeof t)); CK(cudaMemcpyToSymbol(G, &g, sizeof g)); CK(cudaMemcpyToSymbol(ORD, ORDER, sizeof ORDER));
 }
 
@@ -138,8 +141,9 @@ static double apart(int a, int b) { double z = 1; for (int i = 0; i < b; i++) z 
 // `x` after drawing k at stage st, as the stored strategy would have it. K - 1 stands for that or more.
 static std::vector<Hand> after(const std::vector<Hand> &x, const Pub &s, int st, int node, int k, Rng &r) { const int M = 40000; std::vector<double> w(x.size()); double z = 0; float p[6]; for (size_t i = 0; i < x.size(); i++) { strategy(s, st, node, x[i].cls, p); w[i] = 1e-4 + p[k]; if (k == K - 1) for (int j = K; j < 6; j++) w[i] += p[j]; z += w[i]; }
   std::vector<Hand> o; o.reserve(M); double at = 0, u = r.uni() * z / M; for (size_t i = 0; i < x.size(); i++) { at += w[i]; while (at > u && (int)o.size() < M) { Hand y = x[i]; draw(y, st >> 1, k, 0, r); if (BN > 1) lowBin(y); o.push_back(y); u += z / M; } } return o; }
+static bool FLAT = false;   // pretend shared cards do not matter
 struct Odds { std::vector<float> C[2]; std::vector<uint16_t> grp;
-  void add(const std::vector<Hand> &a, const std::vector<Hand> &b, double root, Rng &r) { Spot x; std::vector<Hand> h[2] = { a, b }; for (int q = 0; q < 2; q++) { x.r[q].assign(NV, 0); for (auto &y : h[q]) x.r[q][spotOf(y)] += 1.f / h[q].size(); } x.group(); double z = gpuPairs(x, h, r); float f = (float)(z / apart(__builtin_popcountll(a[0].gone), __builtin_popcountll(b[0].gone)) / root); for (int q = 0; q < 2; q++) { for (float y : x.C[q]) C[q].push_back(y * f); for (int i = 0; i < NC; i++) grp.push_back(x.grp[q][i * BN] / BN); } } };
+  void add(const std::vector<Hand> &a, const std::vector<Hand> &b, double root, Rng &r) { Spot x; std::vector<Hand> h[2] = { a, b }; for (int q = 0; q < 2; q++) { x.r[q].assign(NV, 0); for (auto &y : h[q]) x.r[q][spotOf(y)] += 1.f / h[q].size(); } x.group(); double z = gpuPairs(x, h, r); float f = (float)(z / apart(__builtin_popcountll(a[0].gone), __builtin_popcountll(b[0].gone)) / root); for (int q = 0; q < 2; q++) { for (float y : x.C[q]) C[q].push_back(FLAT ? 1.f : y * f); for (int i = 0; i < NC; i++) grp.push_back(x.grp[q][i * BN] / BN); } } };
 // Loads a spot at stage `from`: public states, odds, and both ranges.
 static void place(Gpu &g, int from, const Pub &s, std::vector<Hand> *R, Vec *rng, Rng &r) {
   int parts = R[0].size(); double root = 0; for (int q = 0; q < 2; q++) { rng[q].assign(NV, 0); for (auto &x : R[q]) { if (BN > 1) lowBin(x); rng[q][spotOf(x)] += 1.f / parts; } put(g.root[q], rng[q]); } for (int t = 0; t < 1000000; t++) root += !(R[0][r.below(parts)].gone & R[1][r.below(parts)].gone); root = root / 1000000 / apart(__builtin_popcountll(R[0][0].gone), __builtin_popcountll(R[1][0].gone));
@@ -195,7 +199,7 @@ static void selfPlay(u64 n, u64 seed, double &mean, double &err) { const int T =
 
 int main(int argc, char **argv) {
   std::string abs = "gpu/abs.bin", load; int from = 5, spots = 10, iters = 200, parts = 100000, low = 6; u64 seed = 1; bool stored = false, curve = false; std::string whole; double cover = .99; int most = 1 << 30;
-  for (int i = 1; i < argc; i++) { std::string a = argv[i]; if (a == "--stored") { stored = true; continue; } if (a == "--curve") { curve = true; continue; } auto val = [&] { if (++i >= argc) { fprintf(stderr, "%s needs a value\n", a.c_str()); exit(1); } return argv[i]; };
+  for (int i = 1; i < argc; i++) { std::string a = argv[i]; if (a == "--stored") { stored = true; continue; } if (a == "--curve") { curve = true; continue; } if (a == "--keeps") { KEEPS = true; continue; } if (a == "--flat") { FLAT = true; continue; } auto val = [&] { if (++i >= argc) { fprintf(stderr, "%s needs a value\n", a.c_str()); exit(1); } return argv[i]; };
     if (a == "--abs") abs = val(); else if (a == "--load") load = val(); else if (a == "--whole") { whole = val(); from = 3; } else if (a == "--cover") cover = atof(val()); else if (a == "--most") most = atoi(val()); else if (a == "--from") from = atoi(val()); else if (a == "--draws") K = atoi(val()); else if (a == "--spots") spots = atoi(val()); else if (a == "--iters") iters = atoi(val()); else if (a == "--hands") parts = atoi(val()); else if (a == "--versions") BN = atoi(val()); else if (a == "--low") low = atoi(val()); else if (a == "--seed") seed = atoll(val()); else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; } }
   if (from < 3 || from > 5 || K < 3 || K > 6 || BN < 1 || BN > 3) { fprintf(stderr, "--from 3 to 5, --draws 3 to 6, --versions 1 to 3\n"); return 1; }
   if (!loadAll(abs, load)) return 1; LOW = low; NV = NC * BN; if (BN > 1) SG = 180 / BN; BG = SG * BN; drawTables(); setup(low); Gpu g; int tables[2] = { from == 3 ? K * K : 1, from == 3 ? K * K * K * K : K * K }; g.build(from, tables); printf("%.2f GB\n", bytes / 1e9);

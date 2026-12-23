@@ -85,13 +85,14 @@ static int legal(int st, int node) { if (st & 1) return 63; const Round &r = st 
 // full.cu's tables: every hand class up to the last draw, FB groups of equal strength after it,
 // and more of the public history. Row numbers here; a row is NC (or FB) hands wide.
 static const int FROWS = 26, FROW[10][3] = { {-1,0,1},{-1,2,3},{4,5,6},{7,8,9},{10,11,12},{13,14,-1},{15,16,17},{18,19,20},{21,22,23},{24,25,-1} };
+static thread_local bool OLD = false;   // with both kinds loaded, use the other
 static int FB = 0; static const uint16_t *fullB = nullptr, *fullP = nullptr;   // class to group; stored chances in 65535ths
 static int cat1(int k) { return k < 2 ? 0 : k == 2 ? 1 : 2; }                   // first draws remembered as 0-1, 2, 3 or more
 static int cats(const Pub &s) { return cat1(s.d1 / 5) * 3 + cat1(s.d1 % 5); }
 static u64 fullOff(int st) { u64 n[STAGES] = { 24ull * NC, 18ull * 6 * NC, 75ull * FROWS * NC, 675ull * 5 * 6 * NC, 3888ull * FROWS * NC, 5184ull * 4 * 6 * NC, 46656ull * FROWS * FB }, z = 0; for (int i = 0; i < st; i++) z += n[i]; return z; }
 static u64 fullSpot(const Pub &s, int st) { switch (st) { case 0: return 0; case 1: return s.pre * 6; case 2: return s.pre * 25 + s.d1; case 3: return ((s.pre * 25 + s.d1) * 9 + s.r1) * 5; case 4: return ((s.pre * 9 + s.r1) * 9 + cats(s)) * 16 + s.d2; case 5: return ((s.key * 9 + cats(s)) * 16 + s.d2) * 4; default: return ((s.key * 9 + cats(s)) * 16 + s.d2) * 9 + s.d3; } }
 static void strategy(const Pub &s, int st, int node, int cls, float *p) {
-  if (fullP) { int W = st == 6 ? FB : NC, h = st == 6 ? fullB[cls] : cls, n = st & 1 ? 6 : 3; u64 at = fullSpot(s, st); if (st & 1) at += node ? 1 + std::min(node - 1, st == 1 ? 4 : st == 3 ? 3 : 2) : 0;
+  if (fullP && !OLD) { int W = st == 6 ? FB : NC, h = st == 6 ? fullB[cls] : cls, n = st & 1 ? 6 : 3; u64 at = fullSpot(s, st); if (st & 1) at += node ? 1 + std::min(node - 1, st == 1 ? 4 : st == 3 ? 3 : 2) : 0;
     const uint16_t *t = fullP + fullOff(st) + at * (st & 1 ? 6 : st ? FROWS : 0) * W; int m = legal(st, node), k = 0; float z = 0;
     for (int a = 0; a < n; a++) { int row = st & 1 ? a : st ? FROW[node][a] : node * 3 + a; p[a] = (m >> a & 1) ? t[(u64)row * W + h] : 0; z += p[a]; k += m >> a & 1; } for (int a = 0; a < n; a++) p[a] = z > 0 ? p[a] / z : (m >> a & 1) ? 1.f / k : 0; return; }
   const float *t = avg + slot(s, st, node, cls); int n = actionsAt(st), m = legal(st, node), k = 0; float z = 0;

@@ -103,11 +103,22 @@ struct Full {
   void showdowns(int me) { float a = me ? -1 : 1, one = 1, zero = 0; auto tr = me ? CUBLAS_OP_T : CUBLAS_OP_N; int per = PATHS * 9; size_t sq = (size_t)B * B;
     BL(cublasSgemmStridedBatched(BLAS, tr, CUBLAS_OP_N, B, per * 9, B, &a, show, B, sq, lineBuf, B, (size_t)per * 9 * B, &zero, lineV, B, (size_t)per * 9 * B, 144));
     BL(cublasSgemmStridedBatched(BLAS, tr, CUBLAS_OP_N, B, per * 8, B, &one, fold, B, sq, foldBuf, B, (size_t)per * 8 * B, &zero, foldV, B, (size_t)per * 8 * B, 144)); }
-  double run(int me, int mode, float w, const Vec &deal);
+  double run(int me, int mode, float w, const Vec &deal, const std::vector<float> *late = nullptr, bool only = false);
+  void middle(Group &G, size_t g, int me, int mode, float w);
+  void resolve(int iters, double power, const Vec &deal); bool loadEarly();
 };
 static const int PRL[4] = { 0, 2, 3, 4 };   // the decisions before the first draw, in turn: button, big blind, button, big blind
 
-double Full::run(int me, int mode, float w, const Vec &deal) {
+// One raise line and pair of first draws: its nine ways to the second draw, down and back up.
+void Full::middle(Group &G, size_t g, int me, int mode, float w) {
+  if (G.cat != builtCat) { makeOdds<<<blocks((size_t)144 * B * B), TH>>>(144, B, C6 + (size_t)G.cat * 144 * G6 * G6, g6, show, fold); builtCat = G.cat; }
+  for (int q = 0; q < 2; q++) down(G.p3[q], 1, mode);
+  betsDown(G.b4, me, mode, C4); for (int q = 0; q < 2; q++) down(G.p5[q], 2, mode);
+  betsDown(G.b6, me, mode, nullptr); showdowns(me); betsUp(G.b6, me, mode, nullptr, w);
+  up(G.p5, 2, me, mode, PATHS * 144, val6, val5, w); betsUp(G.b4, me, mode, val5, w); up(G.p3, 1, me, mode, PATHS, val4, val3 + g * PATHS * NC, w); }
+
+// `late`: values after the first draw worked out elsewhere. `only`: stop once the first draw is made.
+double Full::run(int me, int mode, float w, const Vec &deal, const std::vector<float> *late, bool only) {
   if (mode == TRAIN) clampAll<<<blocks(fullOff(7) - fullOff(1)), TH>>>(reg, fullOff(7) - fullOff(1));
   // before the first draw, on the processor: raise or fold, then calls and raises to the cap
   std::vector<float> p(4 * 3 * NC); std::vector<Vec> at[2]; for (int q = 0; q < 2; q++) at[q].assign(5, deal);
@@ -115,13 +126,9 @@ double Full::run(int me, int mode, float w, const Vec &deal) {
   Vec pre[2]; for (auto &x : pre) x.resize(3 * NC); std::vector<Vec> folded(4, Vec(NC));
   for (int k = 0; k < 4; k++) { int q = k & 1 ? 0 : 1; for (int h = 0; h < NC; h++) { const float *f = &p[(k * 3) * NC + h]; folded[k][h] = q != me ? at[q][k][h] * f[0] : at[1 - q][k][h]; if (k) { pre[q][(k - 1) * NC + h] = at[q][k][h] * f[NC]; pre[1 - q][(k - 1) * NC + h] = at[1 - q][k][h]; } at[q][k + 1][h] = at[q][k][h] * f[2 * NC]; at[1 - q][k + 1][h] = at[1 - q][k][h]; } }
   for (int q = 0; q < 2; q++) { put(top[q], pre[q]); down(p1[q], 0, mode); }
-  betsDown(b2, me, mode, C2);
-  for (size_t g = 0; g < gr.size(); g++) { Group &G = gr[g]; if (G.cat != builtCat) { makeOdds<<<blocks((size_t)144 * B * B), TH>>>(144, B, C6 + (size_t)G.cat * 144 * G6 * G6, g6, show, fold); builtCat = G.cat; }
-    for (int q = 0; q < 2; q++) down(G.p3[q], 1, mode);
-    betsDown(G.b4, me, mode, C4); for (int q = 0; q < 2; q++) down(G.p5[q], 2, mode);
-    betsDown(G.b6, me, mode, nullptr); showdowns(me); betsUp(G.b6, me, mode, nullptr, w);
-    up(G.p5, 2, me, mode, PATHS * 144, val6, val5, w); betsUp(G.b4, me, mode, val5, w); up(G.p3, 1, me, mode, PATHS, val4, val3 + g * PATHS * NC, w); }
-  betsUp(b2, me, mode, val3, w); up(p1, 0, me, mode, 3, val2, val1, w); Vec v1(3 * NC); CK(cudaMemcpy(v1.data(), val1, v1.size() * 4, cudaMemcpyDeviceToHost));
+  if (only) return 0;
+  if (late) put(val2, *late); else { betsDown(b2, me, mode, C2); for (size_t g = 0; g < gr.size(); g++) middle(gr[g], g, me, mode, w); betsUp(b2, me, mode, val3, w); }
+  up(p1, 0, me, mode, 3, val2, val1, w); Vec v1(3 * NC); CK(cudaMemcpy(v1.data(), val1, v1.size() * 4, cudaMemcpyDeviceToHost));
   Vec v(NC, 0); static const float lose[4] = { .5f, 1, 2, 3 };
   for (int k = 3; k >= 0; k--) { bool my = (k & 1 ? 0 : 1) == me; int nd = PRL[k], m = legal(0, nd); float S[G6] = { 0 }, F[G6]; for (int h = 0; h < NC; h++) S[grp[h]] += folded[k][h]; for (int a = 0; a < G6; a++) { F[a] = 0; for (int b = 0; b < G6; b++) F[a] += S[b] * C0[me ? b * G6 + a : a * G6 + b]; }
     for (int h = 0; h < NC; h++) { float u[3] = { (my ? -1 : 1) * lose[k] * F[grp[h]], k ? v1[(k - 1) * NC + h] : 0, v[h] }, x = 0, b = -1e30f; for (int a = 0; a < 3; a++) if (m >> a & 1) { x += my ? p[(k * 3 + a) * NC + h] * u[a] : u[a]; b = std::max(b, u[a]); }
@@ -182,6 +189,24 @@ void Full::build() {
     picks(x.p3, 3, a, 4, NC, in, to3); auto b = drawn(a, 3, 4); bets(x.b4, 4, b, 4, to3, line4, val4); auto c = played(b, 4); picks(x.p5, 5, c, 3, B, line4, to5); auto d = drawn(c, 5, 3); bets(x.b6, 6, d, 3, to5, nullptr, val6); gr.push_back(x); }
 }
 
+// Play up to the first draw from a saved file, by strength.
+bool Full::loadEarly() { if (!fullP) return false; const u64 n = fullOff(2); std::vector<float> a(18ull * 6 * NC); for (u64 i = 0; i < n; i++) { u64 row = i / NC; int h = str[i % NC]; float x = fullP[i]; if (row < 24) avg0[row * NC + h] = x; else a[(row - 24) * NC + h] = x; } put(A(1), a); return true; }
+
+// With play up to the first draw fixed, the rest falls into 75 separate games, small enough to
+// solve one at a time with every public history kept apart. They use the room regrets had.
+void Full::resolve(int iters, double power, const Vec &deal) {
+  run(0, VALUE, 0, deal, nullptr, true); const size_t V = NC, n2 = 26 * V, n3 = 45 * 6 * V, n4 = (size_t)144 * FROWS * V, n5 = (size_t)5184 * 6 * V, n6 = (size_t)11664 * FROWS * B, all = n2 + n3 + n4 + n5 + n6; const size_t room_ = fullOff(7) - fullOff(2); if (all * 2 > room_) { fprintf(stderr, "no room\n"); exit(1); }
+  float *r0 = R(2), *a0 = r0 + all; std::vector<int> id(11664); for (int i = 0; i < 11664; i++) id[i] = i; const int *own = upload(id); std::vector<int> bt[2]; for (int q = 0; q < 2; q++) { int m[2] = { 9 * (q ? 144 : 1), 9 * (q ? 144 : 1) * (q ? 3 : 4) }; (void)m; bt[q].resize(m[1]); for (int i = 0; i < m[1]; i++) bt[q][i] = m[0] + i; } const int *own3 = upload(bt[0]), *own5 = upload(bt[1]);
+  std::vector<float> got[2][2]; for (auto &x : got) for (auto &y : x) y.resize(75 * V); double t0 = clock_(), left = 0; std::vector<int> s0(75), s1(75);
+  for (int g = 0; g < 75; g++) { Group G = gr[g]; CK(cudaMemset(r0, 0, all * 2 * 4)); auto at = [&](auto &L, size_t o) { L.reg = r0 + o; L.avg = a0 + o; }; for (int q = 0; q < 2; q++) { at(G.p3[q], n2); G.p3[q].tab = q ? own3 : own; at(G.p5[q], n2 + n3 + n4); G.p5[q].tab = q ? own5 : own; } at(G.b4, n2 + n3); G.b4.tab = own; at(G.b6, n2 + n3 + n4 + n5); G.b6.tab = own;
+    Bet T2 = b2; T2.n = 1; T2.tab = own; at(T2, 0); for (int q = 0; q < 2; q++) { T2.src[q] = b2.src[q] + g; T2.line[q] = line2[q] + (size_t)g * 9 * V; } T2.hist = b2.hist + g; T2.pay = b2.pay + g; T2.out = val2 + g * V; T2.folds = b2.folds + (size_t)g * 8 * V;
+    auto pass = [&](int me, int mode, float w) { if (mode == TRAIN) clampAll<<<blocks(all), TH>>>(r0, all); betsDown(T2, me, mode, C2); middle(G, g, me, mode, w); betsUp(T2, me, mode, val3 + (size_t)g * 9 * V, w); };
+    for (int k = 1; k <= iters; k++) for (int me = 0; me < 2; me++) pass(me, TRAIN, (float)pow(k, power));
+    double gain = 0; for (int me = 0; me < 2; me++) { std::vector<float> in(V); int src; CK(cudaMemcpy(&src, T2.src[me], 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(in.data(), T2.in[me] + (size_t)src * V, V * 4, cudaMemcpyDeviceToHost)); for (int m = 0; m < 2; m++) { pass(me, m ? BEST : VALUE, 0); float *o = &got[me][m][g * V]; CK(cudaMemcpy(o, T2.out, V * 4, cudaMemcpyDeviceToHost)); for (size_t h = 0; h < V; h++) gain += (m ? 50. : -50.) * o[h] * in[h]; } } left += gain;
+    if (g < 3 || g % 10 == 4) { printf("game %d of 75: left %.4f, %.4f so far, bb/100 a seat; %.0fs\n", g + 1, gain, left, clock_() - t0); fflush(stdout); } }
+  double v[2], b[2]; for (int me = 0; me < 2; me++) { v[me] = 100 * run(me, VALUE, 0, deal, &got[me][0]); b[me] = 100 * run(me, BEST, 0, deal, &got[me][1]); }
+  printf("every history kept apart after the first draw: button %+.3f, big blind %+.3f\nleft after the first draw %.3f; whole hand: best opponent gains %.3f and %.3f, exploitability %.3f bb/100 a seat\n", v[1], v[0], left, b[0] - v[0], b[1] - v[1], (b[0] - v[0] + b[1] - v[1]) / 2); }
+
 // Normalised chances, by class (not strength) up to the last draw. last.cpp and deep.cu read it.
 static bool save(Full &F, const std::string &path) {
   std::string tmp = path + ".part"; FILE *f = fopen(tmp.c_str(), "wb"); if (!f) return false; std::vector<char> head(4096, 0); memcpy(head.data(), "NL27FULL", 8); memcpy(&head[8], &F.B, 4); bool ok = fwrite(head.data(), 1, 4096, f) == 4096;
@@ -195,14 +220,15 @@ static bool save(Full &F, const std::string &path) {
   ok &= fclose(f) == 0; return ok && !rename(tmp.c_str(), path.c_str()); }
 
 int main(int argc, char **argv) {
-  std::string abs = "gpu/abs.bin", load, out; int iters = 400, every = 25, B = 512; double power = 2;
+  std::string abs = "gpu/abs.bin", load, out, early; int iters = 400, every = 25, B = 512; double power = 2;
   for (int i = 1; i < argc; i++) { std::string a = argv[i]; auto val = [&] { if (++i >= argc) { fprintf(stderr, "%s needs a value\n", a.c_str()); exit(1); } return argv[i]; };
-    if (a == "--abs") abs = val(); else if (a == "--load") load = val(); else if (a == "--out") out = val(); else if (a == "--iters") iters = atoi(val()); else if (a == "--every") every = atoi(val()); else if (a == "--groups") B = atoi(val()); else if (a == "--power") power = atof(val()); else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; } }
+    if (a == "--abs") abs = val(); else if (a == "--load") load = val(); else if (a == "--out") out = val(); else if (a == "--resolve") early = val(); else if (a == "--iters") iters = atoi(val()); else if (a == "--every") every = atoi(val()); else if (a == "--groups") B = atoi(val()); else if (a == "--power") power = atof(val()); else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; } }
   clock_(); if (!loadAll(abs, load)) return 1; if (fullP) { fprintf(stderr, "--load wants a td27 or hu strategy\n"); return 1; }
   Tree t{}; int folds = 0; for (int n = 0; n < 10; n++) { t.who[n] = POST.who[n]; for (int a = 0; a < 3; a++) { int x = POST.next[n][a]; if (x == -1) { t.foldPay[folds] = POST.foldPay[n]; t.foldBy[folds] = POST.who[n]; x = 109 + folds++; } else if (x < -1 && x != -99) x = 100 - x - 2; t.next[n][a] = x; t.row[n][a] = FROW[n][a]; } }
   const int ord[10] = { 0, 1, 2, 6, 3, 7, 4, 8, 5, 9 }; memcpy(t.order, ord, sizeof ord); for (int l = 0; l < 9; l++) t.linePay[l] = POST.linePay[l]; CK(cudaMemcpyToSymbol(TR, &t, sizeof t));
   BL(cublasCreate(&BLAS)); static Full F; F.B = B; F.build(); printf("%.2f GB, ready after %.0fs\n", bytes / 1e9, clock_()); fflush(stdout);
   Vec deal(NC, 0); static const double C4[5] = { 1, 4, 6, 4, 1 }; for (int h = 0; h < NC; h++) { int n[13] = { 0 }; bool flat = true; for (int i = 0; i < 5; i++) n[D.rank[h * 5 + i]]++; double w = 1; for (int x : n) { w *= C4[x]; flat &= x < 2; } if (flat) w = D.suited[h * 32 + 31] > .5 ? 4 : w - 4; deal[h] = (float)(w / 2598960); }
+  if (!early.empty()) { int mine = FB; if (!loadAll(abs, early) || !F.loadEarly()) return 1; FB = mine; F.resolve(iters, power, deal); return 0; }
   double spent = 0; for (int k = 1; k <= iters; k++) { double t0 = clock_(); for (int me = 0; me < 2; me++) F.run(me, TRAIN, (float)pow(k, power), deal); CK(cudaDeviceSynchronize()); spent += clock_() - t0; if (k % every && k != iters && k != 5) continue;
     double v[2], b[2]; for (int me = 0; me < 2; me++) { v[me] = F.run(me, VALUE, 0, deal); b[me] = F.run(me, BEST, 0, deal); } double open = 0, def = 0; for (int h = 0; h < NC; h++) { auto pr = [&](int nd, int c) { const float *a = &F.avg0[nd * 3 * NC + h]; float s = a[0] + a[NC] + a[2 * NC]; return s > 0 ? a[c * NC] / s : 0.f; }; open += deal[h] * pr(0, 2); def += deal[h] * (1 - pr(2, 0)); }
     printf("pass %d, %.0fs (%.2fs each): button %+.2f, big blind %+.2f; best opponent gains %.2f and %.2f: exploitability %.3f bb/100 a seat; opens %.1f%%, defends %.1f%%\n", k, spent, spent / k, 100 * v[1], 100 * v[0], 100 * (b[0] - v[0]), 100 * (b[1] - v[1]), 50 * (b[0] - v[0] + b[1] - v[1]), 100 * open, 100 * def); fflush(stdout); }

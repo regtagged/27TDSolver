@@ -7,7 +7,13 @@ a seat against 5), so they are not the way forward.
 
 `last.cpp` solves late spots on the spot instead, over all 7,462 hands a side with nothing
 stored: the final betting round, or with `--from 5` the last draw and that round together.
-It runs on the CPU and scores itself and the stored strategy on real card pairs. `tdn.cu` solves two or three players on one explicit
+It runs on the CPU and scores itself and the stored strategy on real card pairs.
+
+Blockers count in it twice. The odds of two hands meeting allow for every card either side
+has held, discards included; leaving that out costs about 2 bb/100 a seat in the final
+round. And with `--versions 4` each hand is split by how well its owner's cards block the
+other side's strong hands, so play can depend on them; a player blind to that gives up
+about 0.7 more. The last-draw solve has the first of these and not yet the second. `tdn.cu` solves two or three players on one explicit
 public graph. Both are Monte Carlo CFR (Discounted CFR weights) on CUDA.
 
     python gpu/abstraction.py                    # writes gpu/abs.bin, ~1 minute

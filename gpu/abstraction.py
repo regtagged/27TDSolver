@@ -20,8 +20,11 @@ from pathlib import Path
 import numpy as np
 
 # --fine makes the larger grouping, for a 24 GB card: python abstraction.py --fine abs-fine.bin
+# --groups 4096,3072,288 (with --fine) picks other sizes; the last is 96, 192 or 288.
 FINE = '--fine' in sys.argv
 B3, B4, B6 = (2048, 1536, 288) if FINE else (1024, 384, 96)
+if '--groups' in sys.argv: B3, B4, B6 = map(int, sys.argv[sys.argv.index('--groups') + 1].split(','))
+HIGH = {96: (4, 14, 34, 16, 10, 6, 4, 3), 192: (4, 14, 34, 69, 34, 16, 10, 6), 288: (4, 14, 34, 69, 84, 40, 23, 15)}[B6]
 CAPS = [5, 5, 5]            # most cards drawn at draw 1, 2, 3
 rng = np.random.default_rng(27)
 
@@ -151,7 +154,7 @@ bk4 = cluster(X1, 2, dists[2], B4)
 # Final hands: 7s, 8s and 9s each on their own, then coarser by high card.
 bk6 = np.full(NC, B6 - 1); at = 0
 S = {s: order[s] for s in order}
-for top, n in zip(range(5, 13), (4, 14, 34, 69, 84, 40, 23, 15) if FINE else (4, 14, 34, 16, 10, 6, 4, 3)):
+for top, n in zip(range(5, 13), HIGH):
     st = np.array(sorted(S[s] for s in S if s[0] == 0 and s[1] == top))
     for j, x in enumerate(st): bk6[strength == x] = at + j * n // len(st)
     at += n

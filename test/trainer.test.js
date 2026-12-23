@@ -81,9 +81,28 @@ test('throwing away a made seven is a blunder, standing pat is not', opt, () => 
   assert.ok(good.loss < 0.05); assert.ok(bad.loss > 1);
 });
 
-test('a play the solve makes often is marked as common', opt, () => {
-  const d = new Deal(solve, 1, cards('2s 3h 4d 7c 8s'));
-  assert.equal(d.grade(2, 0).common, true); assert.equal(d.grade(0, 0).common, false);
+test('only plays of about equal worth are mixed, and the best is played most', opt, () => {
+  let d = new Deal(solve, 1, cards('2s 3h 4d 7c 8s'));
+  assert.equal(d.grade(2, 0).loss, 0); assert.ok(d.grade(0, 0).loss > 1);
+  let mixed = 0; let offs = 0; let seen = 0; let unsure = 0; let rough = 0;
+  for (let i = 0; i < 60; i += 1) {
+    d = new Deal(solve, i & 1).advance();
+    while (!d.over) {
+      const o = d.options(); const pick = o[Math.floor(Math.random() * o.length)]; const r = d.grade(pick.a, pick.keep, 0.25, 20000);
+      if (!r.thin) {
+        const { pot, owe } = d.facing(); const fold = r.opts.find((x) => x.label === 'Fold');
+        if (fold) assert.ok(Math.abs(fold.ev + (pot - owe) / 2) < 1e-9, 'folding costs what was already put in');
+        const { top } = r; seen += 1;
+        assert.ok(Math.abs(r.opts.reduce((s, x) => s + x.play, 0) - 1) < 1e-6);
+        assert.equal(r.opts[r.best].play, Math.max(...r.opts.map((x) => x.play))); assert.ok(r.opts[r.best].close);
+        for (const x of r.opts) { if (!x.close) { assert.equal(x.play, 0); assert.ok(x.unsure || top - x.ev > 0.05); } }
+        assert.equal(r.loss > 0, !r.opts[r.chosen].close && !r.opts[r.chosen].unsure); unsure += r.opts.some((x) => x.unsure); rough += r.rough;
+        mixed += r.opts.filter((x) => x.play > 0.05).length > 1; offs += !r.rough && r.opts.some((x) => !x.close && !x.unsure && x.freq >= 0.2);
+      }
+      const go = r.thin ? pick : r.opts[r.best]; d.apply(go.a, go.keep); d.advance();
+    }
+  }
+  console.log(`${seen} decisions: ${mixed} mixed, ${offs} where the stored strategy favours a worse play, ${unsure} with an untested option on top, ${rough} off the solver's lines`);
 });
 
 test('the right number of cards but the wrong ones is noticed', opt, () => {
@@ -96,4 +115,16 @@ test('the right number of cards but the wrong ones is noticed', opt, () => {
   assert.equal(wrong.opts[wrong.ref].keep, 0b01111); assert.equal(wrong.opts[wrong.chosen].keep, 0b10111);
   // The wrong number is a different mistake.
   assert.equal(d.grade(3, 0b00011).wrongCards, false);
+});
+
+test('the opponent skips lines it hardly takes, and leaving the solve is noticed', opt, () => {
+  // The big blind used to call the open and stand pat, one call in 400. Neither seat had
+  // learned that line, and the button was told to draw one to 2-4-J-A.
+  let pats = 0;
+  for (let i = 0; i < 25; i += 1) { const d = new Deal(solve, 1, cards('2d 4h 4d Jh As')); d.apply(2, 0); d.advance(); if (!d.over && d.s.stage === 1 && d.log[1].label === 'calls') pats += d.log[2].draw === 0; }
+  assert.equal(pats, 0);
+  // Leaving the solve's lines is noticed, and stays noticed.
+  const d = new Deal(solve, 1, cards('2s 3h 4d 5c 7s')); assert.equal(d.rough, false);
+  do { d.s.stage || d.apply(2, 0); d.advance(); } while (!d.over && d.s.stage === 0);
+  if (!d.over) { assert.equal(d.rough, false); d.apply(5, 0); d.advance(); if (!d.over) { assert.equal(d.rough, true); assert.equal(d.grade(1, 31).rough, true); } }
 });

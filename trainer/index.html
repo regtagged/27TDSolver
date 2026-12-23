@@ -34,16 +34,24 @@ button.c:disabled{opacity:1}.c[aria-pressed=true]{transform:translateY(10px);bor
 #stop div{display:flex;flex-wrap:wrap;gap:8px}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:15px}th{font-weight:400;color:var(--soft);font-size:13px}
 th,td{text-align:right;padding:6px 3px;border-top:1px solid var(--line)}thead th{border:0}th:first-child,td:first-child{text-align:left}
-tr.you td{font-weight:700}.bad{color:var(--bad)}.good{color:var(--good)}
+tr.you td{font-weight:700}td button{min-height:28px;padding:0 8px;border-radius:6px;font-size:13px;font-weight:400}#ai{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}#ai h3{margin:0 0 6px;font-size:14px}#ai p{margin:0;white-space:pre-wrap}#ai button{margin-top:10px}.bad{color:var(--bad)}.good{color:var(--good)}
 ol{list-style:none;margin:0;padding:0;font-size:15px}li{padding:3px 0;display:flex;justify-content:space-between;gap:10px}li.st{color:var(--soft);font-size:13px;padding-top:10px}li.st:first-child{padding-top:0}
 li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
 #stats{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 24px;font-size:14px;color:var(--soft);align-items:center}#stats button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}#stats b{color:var(--ink)}
+#lock{max-width:400px;margin:12vh auto 0;padding:16px}#lock section{display:grid;gap:12px}#lock p{margin:0}#pass{font:inherit;width:100%;color:inherit;background:var(--raise);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:46px}#lock button{min-height:46px}
 @media(max-width:740px){main{grid-template-columns:minmax(0,1fr);padding:10px;gap:10px}.c{width:54px;height:76px}.cards{gap:6px}section{padding:14px}h1{flex-basis:100%}}
 </style>
 <script>try { document.documentElement.dataset.theme = localStorage.getItem('td27-theme') || 'dark'; } catch { document.documentElement.dataset.theme = 'dark'; }</script>
 </head>
 <body>
-<main>
+<form id="lock" hidden><section>
+  <h1>2-7 triple draw trainer</h1>
+  <label for="pass">Passphrase</label>
+  <input id="pass" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-describedby="wrong" required>
+  <button class="main" id="enter">Open</button>
+  <p id="wrong" class="bad" role="alert"></p>
+</section></form>
+<main hidden>
 <header>
   <h1>2-7 triple draw trainer</h1>
   <label>Seat <select id="seat"><option value="">Random</option><option value="1">Button</option><option value="0">Big blind</option></select></label>
@@ -77,6 +85,7 @@ const bb = (x) => `${x < 0 ? '−' : ''}${Math.abs(x).toFixed(2)}`, signed = (x)
 const name = (c) => R[c >> 2] + S[c & 3];
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window: settings just are not kept */ } };
+let local = false; // served from this computer, where an AI can be asked
 let g = null, thrown = new Set(), busy = false, pending = null, reviews = [];
 const zero = { hands: 0, won: 0, made: 0, lost: 0, blunders: 0 };
 let stats = { ...zero, ...load('td27-stats', {}) };
@@ -111,12 +120,12 @@ function act(a, force = false) {
   if (!(g.stage & 1)) keep = 0;
   const retrying = reviews.length && reviews.at(-1).open;
   return run(async () => {
-    const next = await call('act', { a, keep, force, stop: $('stopOn').checked, line: Number($('line').value) });
+    const next = await call('act', { a, keep, force, stop: $('stopOn').checked, line: Number($('line').value), ai: local });
     const { review } = next;
     if (review) {
       review.at = g.log.length;
       // Only the first answer to a spot counts towards the session.
-      if (!retrying) { stats.made += 1; if (!review.common) stats.lost += review.loss; if (blunder(review)) stats.blunders += 1; reviews.push(review); }
+      if (!retrying) { if (!review.rough) { stats.made += 1; stats.lost += review.loss; } if (blunder(review)) stats.blunders += 1; reviews.push(review); }
       review.open = next.held; if (retrying) reviews.at(-1).open = next.held;
       showReview(review);
     } else if (reviews.length) reviews.at(-1).open = false;
@@ -166,7 +175,7 @@ function draw() {
     if (e.stage !== stage) { stage = e.stage; log.append(el('li', 'st', STAGE[stage])); }
     const t = say(e) + (e.draw && e.got.length ? `: ${e.thrown.map(name).join(' ')} → ${e.got.map(name).join(' ')}` : '');
     const li = el('li', '', t); const r = reviews.find((x) => x.at === i);
-    if (r) { const b = el('button', blunder(r) ? 'bad' : '', r.loss && !r.common ? `−${r.loss.toFixed(2)}` : 'OK'); b.title = 'Show the review'; b.onclick = () => showReview(r); li.append(b); }
+    if (r) { const b = el('button', blunder(r) ? 'bad' : '', r.loss ? `−${r.loss.toFixed(2)}` : 'OK'); b.title = 'Show the review'; b.onclick = () => showReview(r); li.append(b); }
     log.append(li);
   });
 }
@@ -180,24 +189,59 @@ function wrongCards(r) {
   return `Right number of cards, but the wrong ones: keep ${held(r.opts[r.ref])}, not ${held(r.opts[r.chosen])}.`;
 }
 let shown = null;
-function blunder(r) { return !r.common && r.loss >= Number($('line').value); }
+function blunder(r) { return !r.rough && r.loss >= Number($('line').value); }
 function showReview(r) {
   shown = r; const box = $('rev'); $('revTitle').textContent = 'Your last decision';
   if (!r) { box.className = 'soft'; box.textContent = 'Make a decision to see what each option was worth.'; return; }
   box.className = ''; $('revTitle').textContent = STAGE[r.stage];
   box.replaceChildren(el('div', 'soft', `You held ${r.cards.map(name).join(' ')}`));
   if (r.thin) { box.append(el('p', '', 'This line is too rare to grade.')); return; }
-  const verdict = r.wrongCards ? `${wrongCards(r)} Gives up about ${bb(r.loss)} bb.` : r.chosen === r.best ? 'Best play.' : r.common ? `Fine: the solver makes this play ${Math.round(r.opts[r.chosen].freq * 100)}% of the time.${r.loss >= 0.05 ? ' Your exact cards price it a little differently, so it is not counted against you.' : ''}` : !r.loss || r.loss < 0.05 ? 'Fine: as good as the best play, near enough.' : `Gives up about ${bb(r.loss)} bb.`;
-  box.append(el('p', (r.loss >= 0.05 || r.wrongCards) && !r.common ? 'bad' : 'good', verdict));
+  const verdict = r.opts[r.chosen].unsure ? 'Not graded: the solver never makes this play here, so it never learned to defend against it.' : r.wrongCards ? `${wrongCards(r)} Gives up about ${bb(r.loss)} bb.` : r.chosen === r.best ? 'Best play.' : !r.loss ? 'Fine: about as good as the best play.' : `Gives up about ${bb(r.loss)} bb.`;
+  box.append(el('p', r.loss || r.wrongCards ? 'bad' : 'good', verdict));
   const t = el('table'), h = el('thead'), hr = el('tr'), b = el('tbody');
-  for (const x of ['Option', 'Solver plays', 'EV (bb)', 'vs best']) hr.append(el('th', '', x));
-  h.append(hr); t.append(h, b); const top = r.opts[r.best].ev;
-  r.opts.map((o, i) => [o, i]).sort((x, y) => y[0].ev - x[0].ev).forEach(([o, i]) => {
+  const why = local && r.facts;
+  for (const x of ['Option', 'How often', 'EV from here (bb)', 'vs best', ...(why ? ['Ask the AI'] : [])]) hr.append(el('th', '', x));
+  h.append(hr); t.append(h, b); const top = r.top;
+  r.opts.map((o, i) => [o, i]).sort((x, y) => y[0].play - x[0].play || y[0].ev - x[0].ev).forEach(([o, i]) => {
     const tr = el('tr', i === r.chosen ? 'you' : ''); const keep = r.cards.filter((c, j) => o.keep >> j & 1).map((c) => R[c >> 2]).join('');
     const first = el('td', '', o.label + (i === r.chosen ? ' (you)' : '')); if (r.stage & 1 && o.a) first.append(el('div', 'soft', keep ? `keep ${keep}` : 'keep nothing'));
-    tr.append(first, el('td', '', o.freq === null ? '–' : `${Math.round(o.freq * 100)}%`), el('td', '', signed(o.ev)), el('td', '', i === r.best ? '' : signed(o.ev - top))); b.append(tr);
+    tr.append(first, el('td', '', `${Math.round(o.play * 100)}%`), el('td', '', signed(Math.abs(o.ev + r.paid) < 0.005 ? 0 : o.ev + r.paid)), el('td', '', i === r.best ? '' : o.close ? 'about even' : o.unsure ? 'untested' : signed(o.ev - top)));
+    if (why) { const td = el('td'); if (!o.close && !o.unsure) { const w = el('button', '', 'Why?'); w.setAttribute('aria-label', `Ask the AI why ${o.label} is worse`); w.onclick = () => askWhy(r, o.label); td.append(w); } tr.append(td); }
+    b.append(tr);
   });
   box.append(t);
+  if (r.rough) box.append(el('p', 'soft', 'This line is so rare that the solver has had little practice in it, so these numbers are rough and are not counted.'));
+  if (r.opts.some((o) => o.unsure)) box.append(el('p', 'soft', 'Untested: the solver never makes that play here and defends badly against it, so its EV looks better than it is.'));
+  // The opponent still plays the stored strategy, so say when that disagrees.
+  const off = r.opts.filter((o) => !r.rough && !o.close && !o.unsure && o.freq >= 0.2).sort((x, y) => y.freq - x.freq)[0];
+  const answer = r.asked; if (off) box.append(el('p', 'soft', `The solver itself would ${off.label.toLowerCase()} ${Math.round(off.freq * 100)}% of the time here. That is one of its weak spots: it is worth less with your cards.`));
+  if (answer) showAnswer(r);
+}
+// Answers are kept with the review, so asking twice does not cost twice.
+function showAnswer(r) {
+  if (shown !== r) return;
+  const x = r.asked; $('ai')?.remove(); const box = el('div'); box.id = 'ai'; box.append(el('h3', '', `Why not ${x.option.toLowerCase()}?`));
+  const p = el('p', x.error ? 'bad' : '', x.error || x.text || 'Asking Claude…'); if (!x.text && !x.error) p.classList.add('soft'); p.setAttribute('role', 'status'); p.setAttribute('aria-busy', !x.done); box.append(p);
+  if (x.error) { const b = el('button', '', 'Try again'); b.onclick = () => askWhy(r, x.option); box.append(b); }
+  $('rev').append(box);
+}
+async function askWhy(r, option) {
+  r.answers ??= {}; const old = r.answers[option];
+  if (old && !old.error) { r.asked = old; showAnswer(r); return; }
+  const x = r.asked = r.answers[option] = { option, text: '', error: '', done: false }; const update = () => { if (r.asked === x) showAnswer(r); }; update();
+  try {
+    const res = await fetch('ai', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ facts: r.facts, option }) });
+    if (!res.ok) throw new Error('Restart the trainer to turn on the AI.');
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader(); let rest = '';
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      const lines = (rest + value).split('\n'); rest = lines.pop();
+      for (const l of lines) { const m = JSON.parse(l); if (m.text) x.text += m.text; if (m.error) x.error = m.error; if (m.done) x.done = true; }
+      update();
+    }
+    if (!x.done && !x.error) x.error = 'The answer stopped early. Try again.';
+  } catch (e) { x.error = e instanceof TypeError ? 'The trainer has stopped. Start it again and retry.' : e.message; }
+  update();
 }
 $('fresh').onclick = deal;
 function theme(t) { document.documentElement.dataset.theme = t; $('theme').textContent = t === 'dark' ? 'Light mode' : 'Dark mode'; }
@@ -209,7 +253,20 @@ const opts = load('td27-options', {});
 for (const id of ['seat', 'line']) { if ([...$(id).options].some((o) => o.value === opts[id])) $(id).value = opts[id]; }
 if (opts.stopOn === false) $('stopOn').checked = false;
 for (const id of ['seat', 'line', 'stopOn']) $(id).onchange = () => save('td27-options', { seat: $('seat').value, line: $('line').value, stopOn: $('stopOn').checked });
-deal();
+// The published solve is locked with one shared passphrase. The key is kept, so it is asked once.
+const enter = async (body) => {
+  const r = await call('open', body); if (r.key) save('td27-key', r.key); local = r.open && !r.key;
+  $('lock').hidden = r.open; document.querySelector('main').hidden = !r.open;
+  if (r.open) deal(); else $('pass').focus();
+  return r.open;
+};
+$('lock').onsubmit = async (e) => {
+  e.preventDefault(); if ($('enter').disabled) return;
+  $('enter').disabled = true; $('wrong').textContent = '';
+  try { if (!await enter({ pass: $('pass').value })) $('wrong').textContent = 'That passphrase does not match. Check the spelling and try again.'; } catch (x) { $('wrong').textContent = x.message; }
+  $('enter').disabled = false;
+};
+enter({ saved: load('td27-key', null) }).catch((e) => { document.querySelector('main').hidden = false; draw(); $('msg').textContent = e.message; });
 </script>
 </body>
 </html>

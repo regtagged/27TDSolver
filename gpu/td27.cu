@@ -249,7 +249,7 @@ HD void traverse(const Game &g, int me, int target, bool train, bool avgOn, Rng 
   const Round &r = target ? g.post : g.pre;
   int live = 1, chose[10]; float val[10];
   for (int n = 0; n < r.nodes; n++) if (live >> n & 1) {
-    if (r.who[n] == me) { for (int a = 0; a < 3; a++) if (r.next[n][a] >= 0) live |= 1 << r.next[n][a]; }
+    if (r.who[n] == me) { int ok = legal(g, target, n); for (int a = 0; a < 3; a++) if ((ok >> a & 1) && r.next[n][a] >= 0) live |= 1 << r.next[n][a]; }
     else { chose[n] = through(g, s, target, n, 1 - me, me, avgOn, w, rng); int nx = r.next[n][chose[n]]; if (nx >= 0) live |= 1 << nx; }
   }
   for (int n = r.nodes - 1; n >= 0; n--) if (live >> n & 1) {

@@ -78,6 +78,7 @@ export class Solve {
     this.seed = (Math.random() * 2 ** 31) | 0;
     this.lo = 0; // cards gone, 26 to a word
     this.hi = 0;
+    this.folded = -1;
   }
 
   /** xorshift, kept here so the same seed replays the same cards. */
@@ -188,7 +189,7 @@ export class Solve {
   playOut(from, me, first, keep, mine = this.hero) {
     const s = { ...from }; const h = this.w;
     let c0 = this.classify(h, 0); let c1 = this.classify(h, 5);
-    let { stage, node, bb } = s; let forced = first;
+    let { stage, node, bb } = s; let forced = first; this.folded = -1; // who gave up, for explain.js
     for (; stage < 7; stage += 1) {
       if (stage & 1) {
         for (let seat = node ? 1 : 0; seat < 2; seat += 1) {
@@ -208,7 +209,7 @@ export class Solve {
             this.play(seat === me ? mine : this.gto, s, stage, node, seat ? c1 : c0); a = this.pick(3);
           }
           const nx = r.next[node][a];
-          if (nx === -1) { const x = Solve.paid(s, stage, node); return seat === me ? -x : x; }
+          if (nx === -1) { this.folded = seat; const x = Solve.paid(s, stage, node); return seat === me ? -x : x; }
           if (nx < 0) { Solve.endRound(s, stage, -nx - 2); break; }
           node = nx;
         }
@@ -222,11 +223,19 @@ export class Solve {
 
 const start = () => ({ stage: 0, node: 0, pre: 0, r1: 0, d1: 0, d2: 0, d3: 0, key: 0, c: 0, bb: 0 });
 const CROWD = 150000;
-// An action the solve takes this often is never called a blunder. The solve groups
-// similar hands late on, so with exact cards about one in twenty of its own plays
-// prices 0.25 bb or more behind; that is its error, not the player's.
-const COMMON = 0.2;
+// Options this close in EV (big blinds), or closer than the estimate can tell apart, count as
+// equal. Only those are ever mixed; the stored strategy says how much.
+const CLOSE = 0.05;
+// A play made with less than this share of a player's whole range is one the solve has
+// hardly met. Its answers to it are untrained, so the play looks far better than it is.
+const RARE = 0.01;
+// Lines met less often than this are thinly trained too. Over 2,030 decisions the solve's own
+// plays gave up 0.01 bb each in lines above one hand in 1,000, and 0.1 to 0.3 below this.
+const THIN_LINE = 1e-4;
+const CROWD_MINE = 30000;
 const bits = (cards) => { let lo = 0; let hi = 0; for (const c of cards) if (c < 26) lo |= 1 << c; else hi |= 1 << (c - 26); return [lo, hi]; };
+
+const v0 = (solve) => { solve.lo = 0; solve.hi = 0; };
 
 export class Deal {
   /** `cards` fixes the player's hand, for tests and for replaying a spot. */
@@ -242,13 +251,47 @@ export class Deal {
     this.goneLo = solve.lo; this.goneHi = solve.hi; // cards really gone
     this.cls = [0, 1].map((p) => solve.classify(this.hands[p], 0));
     this.crowd();
+    // What the player could hold as far as the opponent knows, playing the solve.
+    const n = CROWD_MINE; this.range = { h: new Uint8Array(n * 5), cl: new Uint16Array(n), lo: new Int32Array(n), hi: new Int32Array(n), wt: new Float64Array(n).fill(1 / n) };
+    for (let i = 0; i < n; i += 1) {
+      v0(solve); for (let j = 0; j < 5; j += 1) this.range.h[i * 5 + j] = solve.card();
+      this.range.cl[i] = solve.classify(this.range.h, i * 5); this.range.lo[i] = solve.lo; this.range.hi[i] = solve.hi;
+    }
+    this.left = false; // true once the player has made a play the solve hardly ever makes
+    this.reach = 1; // how often both sides' choices so far lead here
+  }
+
+  /** Prices here come from play that is too little trained to grade against. */
+  get rough() { return this.left || this.reach < THIN_LINE; }
+
+  /** How often the player's seat takes each action here, over every hand it could hold. */
+  shares() {
+    const { v, range } = this; const { stage, node } = this.s; const n = actionsAt(stage); const out = new Float64Array(6);
+    for (let i = 0; i < range.cl.length; i += 1) if (range.wt[i] > 0) { v.probs(v.gto, this.s, stage, node, range.cl[i]); for (let a = 0; a < n; a += 1) out[a] += range.wt[i] * v.p[a]; }
+    return out;
+  }
+
+  /** Narrows that range by the action just chosen. */
+  follow(a) {
+    const { v, range } = this; const { stage, node } = this.s; let z = 0;
+    if (this.left) return;
+    const w = range.wt.map((x, i) => { if (!(x > 0)) return 0; v.probs(v.gto, this.s, stage, node, range.cl[i]); const y = x * v.p[a]; z += y; return y; });
+    this.reach *= z;
+    if (z < RARE) { this.left = true; return; }
+    for (let i = 0; i < w.length; i += 1) {
+      range.wt[i] = w[i] / z;
+      if (stage & 1 && a && w[i] > 0) {
+        v.lo = range.lo[i]; v.hi = range.hi[i];
+        range.cl[i] = v.redraw(range.h, i * 5, v.keepFor(stage, range.cl[i], a)); range.lo[i] = v.lo; range.hi[i] = v.hi;
+      }
+    }
   }
 
   /** Hands the opponent could have been dealt, sampled. */
   crowd() {
     const { v } = this;
     this.n = CROWD; this.h = new Uint8Array(CROWD * 5); this.cl = new Uint16Array(CROWD);
-    this.plo = new Int32Array(CROWD); this.phi = new Int32Array(CROWD); this.wt = new Float64Array(CROWD).fill(1);
+    this.plo = new Int32Array(CROWD); this.phi = new Int32Array(CROWD); this.wt = new Float64Array(CROWD).fill(1 / CROWD);
     for (let i = 0; i < CROWD; i += 1) {
       v.lo = this.lo; v.hi = this.hi;
       for (let j = 0; j < 5; j += 1) this.h[i * 5 + j] = v.card();
@@ -280,9 +323,19 @@ export class Deal {
     const { v } = this; const op = 1 - this.me;
     while (!this.over && this.seat === op) {
       const { stage, node } = this.s;
-      v.probs(v.gto, this.s, stage, node, this.cls[op]);
-      const a = v.pick(actionsAt(stage));
-      this.sift((i) => { v.probs(v.gto, this.s, stage, node, this.cl[i]); return v.p[a]; });
+      // Lines it hardly ever takes are poorly learned, and no use to practise against, so
+      // it leaves them out and the hand plays its next choice.
+      const n = actionsAt(stage); const often = new Float64Array(6);
+      for (let i = 0; i < this.n; i += 1) { v.probs(v.gto, this.s, stage, node, this.cl[i]); for (let x = 0; x < n; x += 1) often[x] += this.wt[i] * v.p[x]; }
+      let usual = 0; for (let x = 1; x < n; x += 1) if (often[x] > often[usual]) usual = x;
+      const choose = (cls) => {
+        v.probs(v.gto, this.s, stage, node, cls); let z = 0;
+        for (let x = 0; x < n; x += 1) { if (often[x] < RARE) v.p[x] = 0; z += v.p[x]; }
+        for (let x = 0; x < n; x += 1) v.p[x] = z > 0 ? v.p[x] / z : Number(x === usual);
+      };
+      choose(this.cls[op]);
+      const a = v.pick(n); this.reach *= often[a];
+      this.sift((i) => { choose(this.cl[i]); return v.p[a]; });
       if (stage & 1 && a) {
         for (let i = 0; i < this.n; i += 1) {
           v.lo = this.lo | this.plo[i]; v.hi = this.hi | this.phi[i];
@@ -298,6 +351,7 @@ export class Deal {
   /** Moves the hand on by one action, whoever's it is. */
   apply(a, keep) {
     const { v, s, seat } = this;
+    if (seat === this.me) this.follow(a);
     if (s.stage & 1) {
       const before = [...this.hands[seat]];
       if (a) {
@@ -361,7 +415,8 @@ export class Deal {
    */
   grade(a, keep, line = 0.25, most = 80000) {
     const { v, me } = this; const mine = [...this.hands[me]]; const opts = this.options();
-    let chosen = opts.findIndex((o) => o.a === a); const same = chosen; const usual = (opts[same].freq ?? 0) >= COMMON;
+    const share = this.left ? null : this.shares(); const tested = (o) => !share || share[o.a] >= RARE;
+    let chosen = opts.findIndex((o) => o.a === a); const same = chosen;
     if (this.s.stage & 1) {
       const ranks = (m) => mine.filter((c, i) => m >> i & 1).map((c) => c >> 2).join();
       if (ranks(opts[chosen].keep) !== ranks(keep)) {
@@ -369,12 +424,16 @@ export class Deal {
         chosen = opts.length - 1;
       }
     }
-    if (this.n < 200) return { opts, chosen, best: chosen, ref: chosen, loss: 0, se: 0, common: false, wrongCards: false, thin: true };
+    if (this.n < 200) return { opts, chosen, best: chosen, ref: chosen, loss: 0, se: 0, wrongCards: false, thin: true };
 
     const cum = new Float64Array(this.n); let z = 0;
     for (let i = 0; i < this.n; i += 1) { z += this.wt[i]; cum[i] = z; }
     const k = opts.length; const sum = new Float64Array(k); const cross = new Float64Array(k * k); const x = new Float64Array(k);
-    const batch = 10000; let n = 0; let best = 0; let ref = 0; let loss = 0; let se = 1; const real = v.seed;
+    const batch = 10000; let n = 0; let best = 0; let loss = 0; let se = 1; const real = v.seed;
+    const gap = (i, j) => {
+      const p = min(i, j); const q = i + j - p; const by = (sum[i] - sum[j]) / n;
+      return [by, Math.sqrt(Math.max(0, (cross[p * k + p] + cross[q * k + q] - 2 * cross[p * k + q]) / n - by * by) / n)];
+    };
     while (n < most) {
       const shift = Math.random(); let i = 0;
       for (let b = 0; b < batch; b += 1) {
@@ -391,20 +450,29 @@ export class Deal {
         for (let p = 0; p < k; p += 1) for (let q = p; q < k; q += 1) cross[p * k + q] += x[p] * x[q];
       }
       n += batch;
-      best = 0;
-      for (let j = 1; j < k; j += 1) if (sum[j] > sum[best]) best = j;
-      ref = opts[chosen].own && usual ? same : best;
-      const p = min(ref, chosen); const q = ref + chosen - p;
-      loss = (sum[ref] - sum[chosen]) / n;
-      const sq = (cross[p * k + p] + cross[q * k + q] - 2 * cross[p * k + q]) / n - loss * loss;
-      se = Math.sqrt(Math.max(0, sq) / n);
+      best = -1;
+      for (let j = 0; j < k; j += 1) if (tested(opts[j]) && (best < 0 || sum[j] > sum[best])) best = j;
+      [loss, se] = gap(best, chosen);
       if (n >= 20000 && (Math.abs(loss - line) > 3 * se || se < 0.01)) break;
     }
     v.seed = real;
-    opts.forEach((o, j) => { o.ev = sum[j] / n; });
-    if (loss <= 2 * se) loss = 0;
+    let mix = 0;
+    opts.forEach((o, j) => {
+      const [by, e] = gap(best, j); o.ev = sum[j] / n; const level = j === best || by <= Math.max(CLOSE, 2 * e);
+      o.close = level && tested(o); o.unsure = level && !tested(o);
+      if (o.close) mix += o.freq ?? 0;
+    });
+    // What to do here. The stored strategy can favour a clearly worse play, because it
+    // answers several situations at once, so only its mix among equals is used.
+    const top = best;
+    opts.forEach((o, j) => { o.play = mix < 0.05 ? Number(j === top) : o.close ? (o.freq ?? 0) / mix : 0; });
+    opts.forEach((o, j) => { if (o.play > opts[best].play) best = j; });
+    // The same number of cards is as good as anything, so the question is only which cards.
+    const ref = opts[chosen].own && opts[same].close ? same : top;
+    [loss, se] = gap(ref, chosen);
+    if (opts[chosen].close || opts[chosen].unsure) loss = 0;
     const wrongCards = !!opts[chosen].own && opts[ref].a === a && loss >= 0.02;
-    return { opts, chosen, best, ref, loss, se, n, common: (opts[chosen].freq ?? 0) >= COMMON, wrongCards };
+    return { opts, chosen, best, ref, loss, se, n, wrongCards, top: opts[top].ev, rough: this.rough };
   }
 }
 

@@ -1,6 +1,8 @@
 # GPU solver for fixed-limit 2-7 triple draw
 
-`td27.cu` solves heads-up. `tdn.cu` solves two or three players on one explicit
+`td27.cu` solves heads-up. `hu.cu` is an experimental version of it for a 24 GB card: late
+streets in 16 bits, optional betting history (`--hist`), and an accuracy check whose
+responder can remember more than the solver. `tdn.cu` solves two or three players on one explicit
 public graph. Both are Monte Carlo CFR (Discounted CFR weights) on CUDA.
 
     python gpu/abstraction.py                    # writes gpu/abs.bin, ~1 minute
@@ -48,8 +50,11 @@ and `--br-passes`. Short solves fold too much, so do not read one as a range.
 
 That 0.7 is inside the solver's own hand groups. A player who sees exact cards, picking
 each action by looking one step ahead, wins at least 15 bb/100 a seat more than the
-solve expects (2,703 hands, +- 1.2). Nearly all of it comes after the first draw, from
-the grouping; its choices before the first draw gain 0.07 +- 0.08.
+solve expects (2,703 hands, +- 1.2). Nearly all of it comes after the first draw; its
+choices before the first draw gain 0.07 +- 0.08. The losses sit mostly in rare lines:
+about 0.01 bb a decision where a line comes up at least once in 1,000 hands, 0.3 bb where
+it is rarer than one in 100,000. How much is grouping and how much is too little training
+is not settled yet.
 
 The first used 40 x 12 responder passes and the second 60 x 20. Capping draws at
 3, 3 and 2 cost the big blind about four points of defence.
@@ -65,6 +70,16 @@ first visit where the browser allows it.
     npm run trainer:pack       # shrinks it from 1.5 GB into solves/web
     npm run trainer            # http://localhost:5280
     npm run trainer:publish    # replaces the gh-pages branch, which GitHub Pages serves
+
+The published copy is encrypted with the passphrase in `solves/passphrase.json`, which git
+ignores. Change it there and publish again.
+
+### Ask the AI
+
+Only on this computer: press "Why?" beside a weaker option and Claude explains it from the
+solver's own figures. It needs `npm install` and a Claude Console account with credit:
+
+    ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 
 `--pack` writes two tables. `.gto` is the average strategy, which the opponent plays.
 `.hero` is a player trained against it on every line, which plays out the rest of the

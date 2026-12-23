@@ -2,7 +2,12 @@
 
 `td27.cu` solves heads-up. `hu.cu` is an experimental version of it for a 24 GB card: late
 streets in 16 bits, optional betting history (`--hist`), and an accuracy check whose
-responder can remember more than the solver. `tdn.cu` solves two or three players on one explicit
+responder can remember more than the solver. Finer tables did worse at equal training (11 to 23 bb/100
+a seat against 5), so they are not the way forward.
+
+`last.cpp` solves late spots on the spot instead, over all 7,462 hands a side with nothing
+stored: the final betting round, or with `--from 5` the last draw and that round together.
+It runs on the CPU and scores itself and the stored strategy on real card pairs. `tdn.cu` solves two or three players on one explicit
 public graph. Both are Monte Carlo CFR (Discounted CFR weights) on CUDA.
 
     python gpu/abstraction.py                    # writes gpu/abs.bin, ~1 minute

@@ -3,6 +3,7 @@
 //
 //   g++ -O3 -march=native -std=c++17 -pthread -o last last.cpp
 //   ./last --abs abs.bin --load runs/base.avg --spots 400
+//   ./last --versions 3 --low 6 ...    versions by how many cards of the 6 lowest ranks it threw away
 //   ./last --from 5 --abs abs.bin --load runs/base.avg --spots 100    the last draw too
 //
 // It plays the stored strategy against itself to reach real final-round spots. For each:
@@ -51,8 +52,11 @@ static const int N6 = 10;
 static int NC, B3, B4, B6, CH[20][6]; static u64 off[STAGES + 1];
 static std::vector<uint16_t> cid, str, bk3, bk4, bk6, byStr; static std::vector<uint8_t> keepT; static const float *avg;
 
+#ifndef HD
+#define HD
+#endif
 struct Rng { u64 s;
-  uint32_t next() { s += 0x9E3779B97F4A7C15ull; u64 z = s; z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; z = (z ^ (z >> 27)) * 0x94D049BB133111EBull; return (uint32_t)(z >> 32); }
+  HD uint32_t next() { s += 0x9E3779B97F4A7C15ull; u64 z = s; z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull; z = (z ^ (z >> 27)) * 0x94D049BB133111EBull; return (uint32_t)(z >> 32); }
   float uni() { return (next() >> 8) * (1.0f / 16777216.0f); }
   int below(int n) { return (int)(((u64)next() * n) >> 32); } };
 struct Hand { uint8_t c[5]; uint16_t cls; u64 gone; uint8_t bin = 0; };   // gone: every card this player has held; bin: how well they block
@@ -123,6 +127,8 @@ static void range(const std::vector<Move> &log, int seat, int n, std::vector<Han
 // of the other side's strong hands to the best, each with a strategy of its own. Vectors
 // run over versions: strength * BN + bin.
 static int BN = 1, NV, SG = 100, BG = 100;
+static int LOW = 0;   // with LOW > 0 the version is how many cards of the LOW lowest ranks were thrown away
+static void lowBin(Hand &h) { u64 cut = h.gone; for (int c : h.c) cut &= ~(1ull << c); h.bin = std::min(BN - 1, __builtin_popcountll(cut & (1ull << 4 * LOW) - 1)); }
 static int spotOf(const Hand &h) { return str[h.cls] * BN + h.bin; }
 typedef std::vector<float> Vec;
 struct Policy { Vec p[N6][3]; };                         // by strength, best hand first
@@ -216,7 +222,7 @@ struct Draws {
   std::vector<uint16_t> kept; Vec suited;                       // [strength * 32 + mask]: what is held, and the odds it is all one suit
   std::vector<std::vector<Entry>> out[2]; int n = 0;            // after drawing to a holding, by whether it is suited
   std::vector<Entry> one; std::vector<uint32_t> at;             // drawing one, from the 47 cards not in the hand
-  std::vector<int> cards;
+  std::vector<int> cards, rank;
 } static D;
 static int popc(int m) { return __builtin_popcount(m); }
 static void drawTables() {
@@ -225,6 +231,7 @@ static void drawTables() {
   for (c[0] = 0; c[0] < 13; c[0]++) for (c[1] = c[0]; c[1] < 13; c[1]++) for (c[2] = c[1]; c[2] < 13; c[2]++) for (c[3] = c[2]; c[3] < 13; c[3]++) for (c[4] = c[3]; c[4] < 13; c[4]++) {
     if (c[0] == c[4]) continue; int a = idx(c), x = str[cid[a]]; for (int i = 0; i < 5; i++) rk[x][i] = c[i]; all.push_back({ c[0], c[1], c[2], c[3], c[4] });
     if (c[0] < c[1] && c[1] < c[2] && c[2] < c[3] && c[3] < c[4]) { int y = str[cid[a + 6188]]; for (int i = 0; i < 5; i++) rk[y][i] = c[i]; fl[y] = 1; } }
+  for (auto &x : rk) for (int8_t y : x) D.rank.push_back(y);
   std::vector<int> id(14 * 14 * 14 * 14 * 14, -1); std::vector<std::array<int, 5>> hold; auto key = [](const std::vector<int> &q) { int k = 0; for (int x : q) k = k * 14 + x + 1; return k; };
   D.kept.resize(NC * 32); D.suited.assign(NC * 32, 0); D.at.assign(NC * 5 + 1, 0);
   for (int h = 0; h < NC; h++) { double ok = 0, su[32] = { 0 };
@@ -287,7 +294,7 @@ static double tailEv(const Tail &T, int me, const Plan &mine, const Plan &his, b
 
 // Final round between two known hands. mine: a policy, or for a responder one fixed action a decision.
 static float lastRound(const Spot &s, int me, int x, int y, const Policy *mine, const int8_t *act, const Policy &his, double *T, float wt) {
-  static const int order[] = { 0, 1, 2, 6, 3, 7, 4, 8, 5, 9 }; float hr[N6] = { 1 }, mr[N6] = { 1 }, sgn = x < y ? 1 : x > y ? -1 : 0, tot = 0;
+  static const int order[] = { 0, 1, 2, 6, 3, 7, 4, 8, 5, 9 }; float hr[N6] = { 1 }, mr[N6] = { 1 }, sgn = x / BN < y / BN ? 1 : x / BN > y / BN ? -1 : 0, tot = 0;
   for (int nd : order) { bool my = POST.who[nd] == me; for (int k = 0; k < 3; k++) { int nx = POST.next[nd][k]; if (nx == -99) continue; float H = hr[nd] * (my ? 1 : his.p[nd][k][y]), M = mr[nd] * (!my ? 1 : act ? (float)(act[nd] == k) : mine->p[nd][k][x]);
     if (nx >= 0) { hr[nx] = H; mr[nx] = M; continue; } float pay = nx == -1 ? (my ? -1 : 1) * s.foldPay(nd) : sgn * s.linePay(-nx - 2); if (T) T[nd * 3 + k] += wt * H * pay; tot += H * M * pay; } }
   return tot; }
@@ -297,16 +304,18 @@ static int pickMask(const Choice &c, int x, Rng &r) { float u = r.uni(); int las
 // its draws, then is scored, each time on new deals with real cards. Returns what it wins
 // over `base`; *own is what `base` wins.
 static double tailCards(const Tail &T, int me, const std::vector<Hand> *R, const Plan &base, const Plan &his, Rng r, int pairs, double *own) {
-  static const int G2 = 24; int n = R[0].size(); std::vector<int> g0(NC), g1(NC); { double at = 0; for (int i = 0; i < NC; i++) { g0[i] = std::min(G2 - 1, (int)(at * G2)); at += T.r[me][i]; } }
-  { Vec mix(NC, 0); for (int a = 0; a < 6; a++) for (int b = 0; b < 6; b++) { Vec v = forward(T.r[me], me ? base.btn[a] : base.bb, me ? b : a); addTo(mix, v); } double z = mass(mix), at = 0; for (int i = 0; i < NC; i++) { g1[i] = std::min(G2 - 1, (int)(at / z * G2)); at += mix[i]; } }
+  // Its groups are slices by strength, each split by version, so it can use its discards too.
+  const int S2 = BN > 1 ? 12 : 24, G2 = S2 * BN; int n = R[0].size(); std::vector<int> g0(NV), g1(NV);
+  auto slice = [&](const Vec &v, std::vector<int> &g) { double z = mass(v), at = 0; for (int i = 0; i < NV; i += BN) { int a = std::min(S2 - 1, (int)(at / z * S2)); for (int b = 0; b < BN; b++) { g[i + b] = a * BN + b; at += v[i + b]; } } };
+  slice(T.r[me], g0); { Vec mix(NV, 0); for (auto &x : T.sp) for (int i = 0; i < NV; i++) mix[i] += x.r[me][i]; slice(mix, g1); }
   std::vector<double> F(36 * G2 * 30, 0), Fb(36 * G2, 0), V(6 * G2 * 7, 0); std::vector<int8_t> act(36 * G2 * N6, -1), pickD(6 * G2, 6); double gain = 0, sum = 0, cnt = 0;
   for (int pass = 0; pass < 3; pass++) {
-    for (int t = 0; t < pairs; t++) { Hand h[2] = { R[0][r.below(n)], R[1][r.below(n)] }; if (h[0].gone & h[1].gone) continue; int k0 = 0, mk[2], how = 6, w0 = str[h[me].cls];
+    for (int t = 0; t < pairs; t++) { Hand h[2] = { R[0][r.below(n)], R[1][r.below(n)] }; if (h[0].gone & h[1].gone) continue; int k0 = 0, mk[2], how = 6, w0 = spotOf(h[me]);
       Hand h0[2] = { h[0], h[1] }; float val[2] = { 0, 0 }; int runs = pass == 2 ? 2 : 1; u64 keepSeed = r.s;
       for (int run = 0; run < runs; run++) { h[0] = h0[0]; h[1] = h0[1]; Rng q{ keepSeed };
-        for (int seat = 0; seat < 2; seat++) { const Choice &c = seat ? (seat == me ? base : his).btn[k0] : (seat == me ? base : his).bb; int x = str[h[seat].cls], m = pickMask(c, x, q);
+        for (int seat = 0; seat < 2; seat++) { const Choice &c = seat ? (seat == me ? base : his).btn[k0] : (seat == me ? base : his).bb; int x = spotOf(h[seat]), m = pickMask(c, x, q);
           if (seat == me) { how = pass == 2 ? (run ? pickD[(me ? k0 : 0) * G2 + g0[w0]] : 6) : r.below(pass ? 7 : 7); if (how < 6) m = keepT[(2 * NC + h[seat].cls) * 6 + how]; } mk[seat] = m; if (!seat) k0 = 5 - popc(m); }
-        int k1 = 5 - popc(mk[1]), cell = k0 * 6 + k1; throwCards(h[0], mk[0], h[1].gone, q); throwCards(h[1], mk[1], h[0].gone, q); int x = str[h[me].cls], y = str[h[1 - me].cls], g = cell * G2 + g1[x]; const Policy &hp = his.last[cell], &mp = base.last[cell]; const Spot &sp = T.sp[cell];
+        int k1 = 5 - popc(mk[1]), cell = k0 * 6 + k1; throwCards(h[0], mk[0], h[1].gone, q); throwCards(h[1], mk[1], h[0].gone, q); if (BN > 1) { lowBin(h[0]); lowBin(h[1]); } int x = spotOf(h[me]), y = spotOf(h[1 - me]), g = cell * G2 + g1[x]; const Policy &hp = his.last[cell], &mp = base.last[cell]; const Spot &sp = T.sp[cell];
         if (pass == 0) { Fb[g] += lastRound(sp, me, x, y, &mp, nullptr, hp, &F[g * 30], 1); continue; }
         const int8_t *a = act[g * N6] == -1 ? nullptr : &act[g * N6]; float v = lastRound(sp, me, x, y, &mp, pass == 2 && !run ? nullptr : a, hp, nullptr, 1);
         if (pass == 1) V[((me ? k0 : 0) * G2 + g0[w0]) * 7 + how] += v; else val[run] = v; }
@@ -316,36 +325,48 @@ static double tailCards(const Tail &T, int me, const std::vector<Hand> *R, const
     if (pass == 1) for (int g = 0; g < 6 * G2; g++) { int b = 6; for (int k = 0; k < 6; k++) if (V[g * 7 + k] > V[g * 7 + b]) b = k; pickD[g] = b; } }
   *own = cnt ? sum / cnt : 0; return cnt ? gain / cnt : 0; }
 
+// A spot before the last draw: both ranges, the stored strategy there, and for each pair of
+// draws the odds of two hands sharing no card.
+static double (*pairOdds)(Spot &, const std::vector<Hand> *, Rng &) = nullptr;   // a faster blockers(), if there is one
+static void buildTail(const std::vector<Move> &log, const Pub &s, int parts, Rng &r, Tail &T, Plan &old, std::vector<Hand> *R) {
+        T.c = s.c; for (int q = 0; q < 2; q++) { range(log, q, parts, R[q], r); T.r[q].assign(NV, 0); for (auto &x : R[q]) { if (BN > 1) lowBin(x); T.r[q][spotOf(x)] += 1.f / parts; } }
+        float p[6]; auto stored = [&](Choice &c, int node) { for (auto &v : c.p) v.assign(NV, 0); for (int i = 0; i < NV; i++) { int cl = byStr[i / BN]; strategy(s, 5, node, cl, p); for (int k = 0; k < 6; k++) c.p[k ? keepT[(2 * NC + cl) * 6 + k] : 31][i] += p[k]; } };
+        stored(old.bb, 0); for (int a = 0; a < 6; a++) stored(old.btn[a], 1 + a);
+        int g0 = __builtin_popcountll(R[0][0].gone), g1 = __builtin_popcountll(R[1][0].gone); auto apart = [](int a, int b) { double z = 1; for (int i = 0; i < b; i++) z *= (52. - a - i) / (52 - i); return z; };
+        double root = 0; for (int t = 0; t < 400000; t++) root += !(R[0][r.below(parts)].gone & R[1][r.below(parts)].gone); root = root / 400000 / apart(g0, g1);
+        // Who holds what after each draw, as the stored strategy would have it: used only for the odds of sharing a card.
+        std::vector<Hand> A[6], B[6][6]; const int M = 40000; auto after = [&](std::vector<Hand> &o, int q, int node, int k) { o.clear(); double z = 0; std::vector<double> w(parts); for (int i = 0; i < parts; i++) { strategy(s, 5, node, R[q][i].cls, p); w[i] = p[k] + 1e-4; z += w[i]; } double at = 0, u = r.uni() * z / M; for (int i = 0; i < parts; i++) { at += w[i]; while (at > u && (int)o.size() < M) { Hand x = R[q][i]; draw(x, 2, k, 0, r); if (BN > 1) lowBin(x); o.push_back(x); u += z / M; } } };
+        for (int a = 0; a < 6; a++) { after(A[a], 0, 0, a); for (int b = 0; b < 6; b++) after(B[a][b], 1, 1 + a, b); }
+        T.sp.resize(36); for (int a = 0; a < 6; a++) for (int b = 0; b < 6; b++) { Spot &x = T.sp[a * 6 + b]; x.c = s.c; std::vector<Hand> two[2] = { A[a], B[a][b] }; for (int q = 0; q < 2; q++) { x.r[q].assign(NV, 0); for (auto &y : two[q]) x.r[q][spotOf(y)] += 1.f / two[q].size(); }
+          x.group(); double z = pairOdds ? pairOdds(x, two, r) : x.blockers(two, r, 3000000); float f = (float)(z / apart(g0 + a, g1 + b) / root); for (auto &c : x.C) for (auto &y : c) y *= f;
+          Pub e = s; setDraws(e, 2, a, b); for (int n = 0; n < N6; n++) { for (int c = 0; c < 3; c++) old.last[a * 6 + b].p[n][c].resize(NV); for (int i = 0; i < NV; i++) { strategy(e, 6, n, byStr[i / BN], p); for (int c = 0; c < 3; c++) old.last[a * 6 + b].p[n][c][i] = p[c]; } } }
+}
+
 static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
-int main(int argc, char **argv) {
-  std::string abs = "gpu/abs.bin", load, out; int from = 6, spots = 200, iters = 400, parts = 100000, threads = std::thread::hardware_concurrency(), pairs = 400000; u64 seed = 1;
-  for (int i = 1; i < argc; i++) { std::string a = argv[i]; auto val = [&] { if (++i >= argc) { fprintf(stderr, "%s needs a value\n", a.c_str()); exit(1); } return argv[i]; };
-    if (a == "--abs") abs = val(); else if (a == "--load") load = val(); else if (a == "--out") out = val(); else if (a == "--versions") BN = atoi(val()); else if (a == "--from") from = atoi(val()); else if (a == "--spots") spots = atoi(val()); else if (a == "--iters") iters = atoi(val()); else if (a == "--hands") parts = atoi(val()); else if (a == "--pairs") pairs = atoi(val()); else if (a == "--threads") threads = atoi(val()); else if (a == "--seed") seed = atoll(val()); else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; } }
-  FILE *f = fopen(abs.c_str(), "rb"); if (!f) { fprintf(stderr, "cannot open %s\n", abs.c_str()); return 1; }
+static bool loadAll(const std::string &abs, const std::string &load) {
+  FILE *f = fopen(abs.c_str(), "rb"); if (!f) { fprintf(stderr, "cannot open %s\n", abs.c_str()); return false; }
   uint32_t H[4]; auto need = [&](size_t got, size_t want) { if (got != want) { fprintf(stderr, "abs.bin is short\n"); exit(1); } }; need(fread(H, 4, 4, f), 4); NC = H[0]; B3 = H[1]; B4 = H[2]; B6 = H[3];
   auto rd = [&](std::vector<uint16_t> &v, size_t n) { v.resize(n); need(fread(v.data(), 2, n, f), n); }; rd(cid, 12376); rd(str, NC); rd(bk3, NC); rd(bk4, NC); rd(bk6, NC); keepT.resize(18 * NC); need(fread(keepT.data(), 1, 18 * NC, f), 18 * NC); fclose(f);
   for (int n = 0; n < 20; n++) for (int k = 0; k < 6; k++) CH[n][k] = k == 0 ? 1 : n == 0 ? 0 : CH[n-1][k-1] + CH[n-1][k];
-  { std::vector<int> o(NC); std::iota(o.begin(), o.end(), 0); std::sort(o.begin(), o.end(), [](int a, int b) { return str[a] < str[b]; }); byStr.resize(NC); for (int i = 0; i < NC; i++) { byStr[i] = o[i]; if (i && str[o[i]] == str[o[i-1]]) { fprintf(stderr, "two hands of equal strength\n"); return 1; } } for (int i = 0; i < NC; i++) str[o[i]] = i; }
+  { std::vector<int> o(NC); std::iota(o.begin(), o.end(), 0); std::sort(o.begin(), o.end(), [](int a, int b) { return str[a] < str[b]; }); byStr.resize(NC); for (int i = 0; i < NC; i++) { byStr[i] = o[i]; if (i && str[o[i]] == str[o[i-1]]) { fprintf(stderr, "two hands of equal strength\n"); return false; } } for (int i = 0; i < NC; i++) str[o[i]] = i; }
   u64 cnt[STAGES] = { 8ull * NC, 21ull * NC, 750ull * NC, 4725ull * B3, 108000ull * B4, (u64)KEYS * 2400 * B4, (u64)KEYS * 36000 * B6 }; off[0] = 0; for (int i = 0; i < STAGES; i++) off[i + 1] = off[i] + cnt[i] * actionsAt(i);
-  int fd = open(load.c_str(), O_RDONLY); struct stat sb; if (fd < 0 || fstat(fd, &sb) || (u64)sb.st_size != off[STAGES] * 4) { fprintf(stderr, "%s does not match abs.bin\n", load.c_str()); return 1; }
-  avg = (const float *)mmap(nullptr, sb.st_size, PROT_READ, MAP_SHARED, fd, 0); if (avg == MAP_FAILED) { perror("mmap"); return 1; }
+  int fd = open(load.c_str(), O_RDONLY); struct stat sb; if (fd < 0 || fstat(fd, &sb) || (u64)sb.st_size != off[STAGES] * 4) { fprintf(stderr, "%s does not match abs.bin\n", load.c_str()); return false; }
+  avg = (const float *)mmap(nullptr, sb.st_size, PROT_READ, MAP_SHARED, fd, 0); if (avg == MAP_FAILED) { perror("mmap"); return false; }
 
+  return true;
+}
+#ifndef LAST_LIBRARY   // deep.cu includes this file for its ranges, tables and tests
+int main(int argc, char **argv) {
+  std::string abs = "gpu/abs.bin", load, out; int from = 6, spots = 200, iters = 400, parts = 100000, threads = std::thread::hardware_concurrency(), pairs = 400000; u64 seed = 1;
+  for (int i = 1; i < argc; i++) { std::string a = argv[i]; auto val = [&] { if (++i >= argc) { fprintf(stderr, "%s needs a value\n", a.c_str()); exit(1); } return argv[i]; };
+    if (a == "--abs") abs = val(); else if (a == "--load") load = val(); else if (a == "--out") out = val(); else if (a == "--low") LOW = atoi(val()); else if (a == "--versions") BN = atoi(val()); else if (a == "--from") from = atoi(val()); else if (a == "--spots") spots = atoi(val()); else if (a == "--iters") iters = atoi(val()); else if (a == "--hands") parts = atoi(val()); else if (a == "--pairs") pairs = atoi(val()); else if (a == "--threads") threads = atoi(val()); else if (a == "--seed") seed = atoll(val()); else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; } }
+  if (!loadAll(abs, load)) return 1;
   if (from == 5) BN = 1; if (BN < 1 || BN > 8) { fprintf(stderr, "--versions goes from 1 to 8\n"); return 1; } NV = NC * BN; if (BN > 1) SG = 200 / BN; BG = SG * BN;
   if (from == 5) { drawTables();
     struct Row { double old_, new_, oldC, newC, h2h, secs; }; std::vector<Row> rows; std::mutex mu; std::atomic<int> left(spots); std::atomic<u64> hands(0), reached(0); double t0 = now();
     auto work = [&](int id) { Rng r{ seed * 1000003ull + id * 0x1234567ull }; std::vector<Move> log; Pub s; Hand h[2]; std::vector<Hand> R[2];
       while (left.fetch_sub(1) > 0) { for (;;) { hands++; if (play(r, log, s, h, 5)) { reached++; break; } }
-        Tail T; T.c = s.c; for (int q = 0; q < 2; q++) { range(log, q, parts, R[q], r); T.r[q].assign(NC, 0); for (auto &x : R[q]) T.r[q][str[x.cls]] += 1.f / parts; }
-        Plan old; float p[6]; auto stored = [&](Choice &c, int node) { for (int i = 0; i < NC; i++) { int cl = byStr[i]; strategy(s, 5, node, cl, p); for (int k = 0; k < 6; k++) c.p[k ? keepT[(2 * NC + cl) * 6 + k] : 31][i] += p[k]; } };
-        stored(old.bb, 0); for (int a = 0; a < 6; a++) stored(old.btn[a], 1 + a);
-        int g0 = __builtin_popcountll(R[0][0].gone), g1 = __builtin_popcountll(R[1][0].gone); auto apart = [](int a, int b) { double z = 1; for (int i = 0; i < b; i++) z *= (52. - a - i) / (52 - i); return z; };
-        double root = 0; for (int t = 0; t < 400000; t++) root += !(R[0][r.below(parts)].gone & R[1][r.below(parts)].gone); root = root / 400000 / apart(g0, g1);
-        // Who holds what after each draw, as the stored strategy would have it: used only for the odds of sharing a card.
-        std::vector<Hand> A[6], B[6][6]; const int M = 40000; auto after = [&](std::vector<Hand> &o, int q, int node, int k) { o.clear(); double z = 0; std::vector<double> w(parts); for (int i = 0; i < parts; i++) { strategy(s, 5, node, R[q][i].cls, p); w[i] = p[k] + 1e-4; z += w[i]; } double at = 0, u = r.uni() * z / M; for (int i = 0; i < parts; i++) { at += w[i]; while (at > u && (int)o.size() < M) { Hand x = R[q][i]; draw(x, 2, k, 0, r); o.push_back(x); u += z / M; } } };
-        for (int a = 0; a < 6; a++) { after(A[a], 0, 0, a); for (int b = 0; b < 6; b++) after(B[a][b], 1, 1 + a, b); }
-        T.sp.resize(36); for (int a = 0; a < 6; a++) for (int b = 0; b < 6; b++) { Spot &x = T.sp[a * 6 + b]; x.c = s.c; std::vector<Hand> two[2] = { A[a], B[a][b] }; for (int q = 0; q < 2; q++) { x.r[q].assign(NC, 0); for (auto &y : two[q]) x.r[q][str[y.cls]] += 1.f / two[q].size(); }
-          x.group(); double z = x.blockers(two, r, 3000000); float f = (float)(z / apart(g0 + a, g1 + b) / root); for (auto &c : x.C) for (auto &y : c) y *= f;
-          Pub e = s; setDraws(e, 2, a, b); for (int n = 0; n < N6; n++) { for (int c = 0; c < 3; c++) old.last[a * 6 + b].p[n][c].resize(NC); for (int i = 0; i < NC; i++) { strategy(e, 6, n, byStr[i], p); for (int c = 0; c < 3; c++) old.last[a * 6 + b].p[n][c][i] = p[c]; } } }
+        Tail T; Plan old; buildTail(log, s, parts, r, T, old, R);
         double t = now(); Plan nu = solveTail(T, iters); Row x{}; x.secs = now() - t;
         for (int me = 0; me < 2; me++) { double a, b, c; x.old_ += (tailEv(T, me, old, old, true) - tailEv(T, me, old, old, false)) / 2; x.new_ += (tailEv(T, me, nu, nu, true) - tailEv(T, me, nu, nu, false)) / 2; r.next();
           x.oldC += tailCards(T, me, R, old, old, r, pairs, &a) / 2; x.newC += tailCards(T, me, R, nu, nu, r, pairs, &b) / 2; tailCards(T, me, R, nu, old, r, pairs, &c); x.h2h += (c - a) / 2; }
@@ -361,7 +382,7 @@ int main(int argc, char **argv) {
     while (left.fetch_sub(1) > 0) {
       for (;;) { hands++; if (play(r, log, s, h)) { reached++; break; } }
       Spot sp; sp.c = s.c; for (int q = 0; q < 2; q++) { range(log, q, parts, R[q], r); sp.r[q].assign(NV, 0); for (auto &x : R[q]) sp.r[q][spotOf(x)] += 1.f / parts; }
-      if (BN > 1) { Vec k[2] = { blockRank(sp, 0, R, r), blockRank(sp, 1, R, r) }; for (int q = 0; q < 2; q++) { sp.r[q].assign(NV, 0); for (int i = 0; i < parts; i++) { R[q][i].bin = std::min(BN - 1, (int)(k[q][i] * BN)); sp.r[q][spotOf(R[q][i])] += 1.f / parts; } } }
+      if (BN > 1) { Vec k[2] = { blockRank(sp, 0, R, r), blockRank(sp, 1, R, r) }; for (int q = 0; q < 2; q++) { sp.r[q].assign(NV, 0); for (int i = 0; i < parts; i++) { Hand &y = R[q][i]; if (LOW) lowBin(y); else y.bin = std::min(BN - 1, (int)(k[q][i] * BN)); sp.r[q][spotOf(R[q][i])] += 1.f / parts; } } }
       Policy old; for (int n = 0; n < N6; n++) { for (int a = 0; a < 3; a++) old.p[n][a].resize(NV); for (int i = 0; i < NV; i++) { float p[6]; strategy(s, 6, n, byStr[i / BN], p); for (int a = 0; a < 3; a++) old.p[n][a][i] = p[a]; } }
       double t = now(); Solver sv(sp); sv.run(iters); Policy nu = sv.average(); t = now(); Policy un = nu; sp.group(); sp.blockers(R, r, pairs * 40); Solver sb(sp); sb.run(iters); nu = sb.average(); t = now() - t; Row x{}; x.secs = t;
       for (int me = 0; me < 2; me++) x.solB += (ev(sp, me, nu, nu, true) - ev(sp, me, nu, nu, false)) / 2;
@@ -385,3 +406,4 @@ int main(int argc, char **argv) {
   show("new solve by its own measure (is it converged?)", &Row::solB, K, "bb/100"); show("new solve playing the stored strategy, gain a seat", &Row::h2hC, K, "bb/100"); show("solving time a spot, one core", &Row::secs, 1000, "ms");
   if (!out.empty()) { FILE *q = fopen(out.c_str(), "w"); fprintf(q, "c,old,new,oldCards,newCards,h2h\n"); for (auto &x : rows) fprintf(q, "%g,%g,%g,%g,%g,%g\n", x.c, x.old_, x.new_, x.oldC, x.newB, x.h2hC); fclose(q); }
 }
+#endif

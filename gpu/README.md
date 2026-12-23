@@ -13,7 +13,14 @@ Blockers count in it twice. The odds of two hands meeting allow for every card e
 has held, discards included; leaving that out costs about 2 bb/100 a seat in the final
 round. And with `--versions 4` each hand is split by how well its owner's cards block the
 other side's strong hands, so play can depend on them; a player blind to that gives up
-about 0.7 more. The last-draw solve has the first of these and not yet the second. `tdn.cu` solves two or three players on one explicit
+0.7 to 1.9 more, depending on the solve. `--low 6` splits by how many cards from 2 to 7 were
+thrown away, which keeps about 80% of that and carries from street to street.
+
+`deep.cu` does the same on the GPU from any street back to the second draw (`--from 3`), with
+discards in the draw decisions too (`--versions 3`). It agrees with the CPU version to the
+digits printed. `--whole <folder>` solves the paths to the second draw and carries the best
+opponent back to the deal, for the exploitability of the whole hand; it picks up where it
+left off. `tdn.cu` solves two or three players on one explicit
 public graph. Both are Monte Carlo CFR (Discounted CFR weights) on CUDA.
 
     python gpu/abstraction.py                    # writes gpu/abs.bin, ~1 minute

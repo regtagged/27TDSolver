@@ -38,6 +38,9 @@ tr.you td{font-weight:700}td button{min-height:28px;padding:0 8px;border-radius:
 ol{list-style:none;margin:0;padding:0;font-size:15px}li{padding:3px 0;display:flex;justify-content:space-between;gap:10px}li.st{color:var(--soft);font-size:13px;padding-top:10px}li.st:first-child{padding-top:0}
 li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
 #stats{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 24px;font-size:14px;color:var(--soft);align-items:center}#stats button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}#stats b{color:var(--ink)}
+#past{max-height:380px;overflow-y:auto;margin:0 -6px;padding:0 6px}#past li{padding:0;border-top:1px solid var(--line)}#past li:first-child{border:0}
+#past button{display:grid;grid-template-columns:1fr auto;gap:0 10px;width:100%;text-align:left;background:none;border-radius:8px;padding:8px;font-size:15px}#past button[aria-current=true]{background:var(--raise);border-color:var(--accent)}
+#past button span:nth-child(even){text-align:right}#past .soft,#past .bad.fine{font-size:13px}#pastTop button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
 #lock{max-width:400px;margin:12vh auto 0;padding:16px}#lock section{display:grid;gap:12px}#lock p{margin:0}#pass{font:inherit;width:100%;color:inherit;background:var(--raise);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:46px}#lock button{min-height:46px}
 @media(max-width:740px){main{grid-template-columns:minmax(0,1fr);padding:10px;gap:10px}.c{width:54px;height:76px}.cards{gap:6px}section{padding:14px}h1{flex-basis:100%}}
 </style>
@@ -73,7 +76,8 @@ li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
 </section>
 <div class="side">
   <section aria-label="Review"><h2 id="revTitle">Your last decision</h2><div id="rev" class="soft">Make a decision to see what each option was worth.</div></section>
-  <section aria-label="This hand"><div class="row"><h2>This hand</h2><button id="fresh">New hand</button></div><ol id="log"></ol></section>
+  <section aria-label="This hand"><div class="row"><h2 id="logTitle">This hand</h2><button id="fresh">New hand</button></div><ol id="log"></ol></section>
+  <section aria-label="Past hands"><div class="row" id="pastTop"><h2>Past hands</h2><button id="forget">Clear</button></div><ol id="past"></ol><p id="pastNote" class="soft" style="margin:8px 0 0;font-size:13px"></p></section>
 </div>
 </main>
 <script>
@@ -84,13 +88,42 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 const bb = (x) => `${x < 0 ? '−' : ''}${Math.abs(x).toFixed(2)}`, signed = (x) => (x > 0 ? '+' : '') + bb(x);
 const name = (c) => R[c >> 2] + S[c & 3];
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
-const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window: settings just are not kept */ } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; /* private window: settings just are not kept */ } };
 let local = false; // served from this computer, where an AI can be asked
 let g = null, thrown = new Set(), busy = false, pending = null, reviews = [];
 const zero = { hands: 0, won: 0, made: 0, lost: 0, blunders: 0 };
 let stats = { ...zero, ...load('td27-stats', {}) };
 const resetStats = el('button', '', 'Reset'); resetStats.setAttribute('aria-label', 'Reset session stats');
 resetStats.onclick = () => { if (!confirm('Set your session stats back to zero?')) return; stats = { ...zero }; save('td27-stats', stats); draw(); };
+
+// Finished hands stay in this browser, newest first. `past` is the one being looked at.
+const HANDS = 200; let past = null, before = null, dealt = null, kept = true;
+let hands = readHands();
+function readHands() { const x = load('td27-history', []); return Array.isArray(x) ? x.filter((h) => h?.g?.over && Array.isArray(h.g.log) && Array.isArray(h.reviews)) : []; }
+function remember() {
+  const { seat, stage, cards, theirs, pot, over, log } = g;
+  const h = { t: Date.now(), dealt, g: { seat, stage, cards, theirs, pot, over, log }, reviews: reviews.map(({ asked, answers, open, ...r }) => r) };
+  const short = JSON.parse(JSON.stringify(h, (k, v) => (typeof v === 'number' && !Number.isInteger(v) ? Number(v.toFixed(4)) : v)));
+  // Another tab may have added hands. When the browser is out of room, the oldest go first.
+  hands = [short, ...(kept ? readHands() : hands)].slice(0, HANDS); const all = hands;
+  for (kept = save('td27-history', hands); !kept && hands.length > 1;) { hands = hands.slice(0, Math.floor(hands.length * 0.8)); kept = save('td27-history', hands); }
+  if (!kept) hands = all;
+}
+function openPast(h) { if (busy) return; if (!past) before = shown; past = h; const worst = h.reviews.reduce((a, r) => (!a || r.loss > a.loss ? r : a), null); showReview(worst); draw(); }
+function closePast() { past = null; showReview(before); draw(); }
+const when = (t) => new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+function drawPast() {
+  const at = $('past').scrollTop, had = $('past').contains(document.activeElement) ? [...$('past').querySelectorAll('button')].indexOf(document.activeElement) : -1;
+  $('forget').hidden = !hands.length;
+  $('pastNote').textContent = !hands.length ? 'Hands you finish are listed here.' : kept ? `Saved in this browser only, up to ${HANDS} hands.` : 'This browser is not letting the trainer save hands, so these go when you close the page.';
+  $('past').replaceChildren(...hands.map((h) => {
+    const li = el('li'), b = el('button'), lost = h.reviews.reduce((z, r) => z + (r.rough ? 0 : r.loss), 0), bad = h.reviews.filter(blunder).length;
+    b.append(el('span', '', (h.dealt || h.g.cards).map(name).join(' ')), el('span', h.g.over.won < 0 ? 'bad' : h.g.over.won > 0 ? 'good' : '', `${signed(h.g.over.won)} bb`),
+      el('span', 'soft', `${h.g.seat ? 'Button' : 'Big blind'} · ${when(h.t)}`), el('span', bad ? 'bad fine' : 'soft', bad ? `${bad} ${bad > 1 ? 'blunders' : 'blunder'}, −${lost.toFixed(2)}` : lost >= 0.005 ? `EV lost ${lost.toFixed(2)}` : h.reviews.every((r) => r.rough) ? 'Not graded' : h.reviews.some((r) => r.rough) ? 'No graded mistakes' : 'No mistakes'));
+    b.setAttribute('aria-current', h === past); b.disabled = busy; b.onclick = () => openPast(h); li.append(b); return li;
+  }));
+  $('past').scrollTop = at; if (had >= 0) $('past').querySelectorAll('button')[had]?.focus({ preventScroll: true });
+}
 
 const worker = new Worker('worker.js', { type: 'module' }), waiting = new Map(); let asked = 0;
 worker.onmessage = ({ data }) => {
@@ -112,7 +145,7 @@ async function run(work, note) {
 }
 const deal = () => run(async () => {
   const seat = $('seat').value; g = await call('new', { seat: seat === '' ? null : Number(seat) });
-  thrown.clear(); pending = null; reviews = []; showReview(null);
+  past = null; dealt = g.cards; thrown.clear(); pending = null; reviews = []; showReview(null);
 }, 'Dealing…');
 
 function act(a, force = false) {
@@ -131,7 +164,7 @@ function act(a, force = false) {
     } else if (reviews.length) reviews.at(-1).open = false;
     pending = next.held ? a : null; g = next;
     if (!next.held) thrown.clear();
-    if (g.over) { stats.hands += 1; stats.won += g.over.won; }
+    if (g.over) { stats.hands += 1; stats.won += g.over.won; remember(); }
     save('td27-stats', stats);
   }, force ? 'Playing on…' : 'Checking your play…');
 }
@@ -142,24 +175,32 @@ function cardEl(c, i, live) {
   return e;
 }
 function draw() {
+  drawPast();
   $('stats').replaceChildren(...[['Hands', stats.hands], ['Won', `${signed(stats.won)} bb`], ['EV lost per decision', `${bb(stats.made ? stats.lost / stats.made : 0)} bb`], ['Blunders', `${stats.blunders} of ${stats.made}`]].map(([k, v]) => { const d = el('span', '', `${k} `); d.append(el('b', '', v)); return d; }), ...(stats.made ? [resetStats] : []));
   $('fresh').disabled = busy;
   const acts = $('acts'); acts.replaceChildren(); $('stop').hidden = pending === null; acts.hidden = pending !== null;
   const add = (text, f, main, off) => { const b = el('button', main ? 'main' : '', text); b.disabled = busy || off; b.onclick = f; acts.append(b); };
-  if (!g) { add('Deal', deal, true); return; }
+  if (past) { $('stop').hidden = true; acts.hidden = false; }
+  $('logTitle').textContent = past ? 'Past hand' : 'This hand'; $('fresh').textContent = past ? 'Close' : 'New hand'; $('fresh').onclick = past ? closePast : deal;
+  if (!g && !past) { add('Deal', deal, true); return; }
+  drawHand(past ? past.g : g, past ? past.reviews : reviews, past ? null : pending, add);
+}
+function drawHand(g, reviews, pending, add) {
   const drawing = (g.stage & 1) && !g.over; const [me, op] = g.seat ? ['Button', 'Big blind'] : ['Big blind', 'Button'];
   $('oppName').textContent = `Solver (${op.toLowerCase()})`; $('meName').textContent = `You (${me.toLowerCase()})`;
-  const drew = (seat) => g.log.filter((e) => e.seat === seat && e.draw !== undefined).map((e) => e.draw || 'pat').join(', ');
+  const say = (e) => tell(e, g.seat); const drew = (seat) => g.log.filter((e) => e.seat === seat && e.draw !== undefined).map((e) => e.draw || 'pat').join(', ');
   for (const [id, seat] of [['oppDrew', 1 - g.seat], ['meDrew', g.seat]]) $(id).textContent = drew(seat) ? `Draws: ${drew(seat)}` : '';
   // Up top: the newest action, then what led to it on this street.
   const now = g.log.at(-1); const same = now ? g.log.filter((e) => e.stage === now.stage && e !== now) : [];
   $('last').replaceChildren(el('b', '', now ? say(now) : 'You are first to act'), el('span', '', now ? [STAGE[now.stage], ...same.map((e) => say(e))].join(' · ') : STAGE[0]));
+  if (past) $('last').replaceChildren(el('b', '', `Past hand, ${when(past.t)}`), el('span', '', past.dealt ? `You were dealt ${past.dealt.map(name).join(' ')}` : ''));
   $('pot').textContent = `Pot ${g.pot} bb`;
   if (g.over) $('pot').textContent = g.over.won > 0 ? `You win ${bb(g.over.won)} bb` : g.over.won < 0 ? `You lose ${bb(-g.over.won)} bb` : 'Split pot';
   $('opp').replaceChildren(...(g.theirs ? g.theirs.map((c) => cardEl(c)) : [0, 1, 2, 3, 4].map(() => el('div', 'c back'))));
   $('me').replaceChildren(...g.cards.map((c, i) => cardEl(c, i, drawing)));
   if (!busy) $('msg').textContent = g.over ? (g.over.how === 'fold' ? (g.over.by === g.seat ? 'You folded.' : 'The solver folded.') : 'Showdown.') : pending !== null ? '' : drawing ? 'Click the cards you want to throw away.' : g.owe ? `${bb(g.owe)} bb to call.` : 'Your turn.';
-  if (g.over) add('Next hand', deal, true);
+  if (past) { const i = hands.indexOf(past); add('Older', () => openPast(hands[i + 1]), false, i < 0 || i + 1 >= hands.length); add('Newer', () => openPast(hands[i - 1]), false, i < 1); add('Close', closePast, true); }
+  else if (g.over) add('Next hand', deal, true);
   else if (pending === null) {
     if (drawing) add(thrown.size ? `Draw ${thrown.size}` : 'Stand pat', () => act(thrown.size), true);
     else for (const o of g.options) add(o.label, () => act(o.a), false);
@@ -168,7 +209,7 @@ function draw() {
     $('stop').firstElementChild.textContent = !r ? '' : r.wrongCards ? `${wrongCards(r)} That's a blunder: it gives up about ${bb(r.loss)} bb.` : `That's a blunder: it gives up about ${bb(r.loss)} bb. The best play was ${r.opts[r.best].label.toLowerCase()}.`;
     $('retry').disabled = $('anyway').disabled = busy;
   }
-  const prev = reviews.at(-1); $('note').hidden = !prev?.wrongCards || pending !== null;
+  const prev = reviews.at(-1); $('note').hidden = !!past || !prev?.wrongCards || pending !== null;
   if (!$('note').hidden) $('note').textContent = `${wrongCards(prev)} That cost about ${bb(prev.loss)} bb.`;
   const log = $('log'); log.replaceChildren(); let stage = -1;
   g.log.forEach((e, i) => {
@@ -179,8 +220,8 @@ function draw() {
     log.append(li);
   });
 }
-function say(e) {
-  const you = e.seat === g.seat; const who = you ? 'You' : 'Solver';
+function tell(e, seat) {
+  const you = e.seat === seat; const who = you ? 'You' : 'Solver';
   if (e.draw === undefined) return `${who} ${you ? e.label.replace(/s$/, '') : e.label}`;
   return e.draw ? `${who} ${you ? 'draw' : 'draws'} ${e.draw}` : `${who} ${you ? 'stand' : 'stands'} pat`;
 }
@@ -243,7 +284,8 @@ async function askWhy(r, option) {
   } catch (e) { x.error = e instanceof TypeError ? 'The trainer has stopped. Start it again and retry.' : e.message; }
   update();
 }
-$('fresh').onclick = deal;
+$('forget').onclick = () => { if (!confirm('Delete every past hand saved in this browser?')) return; hands = []; try { localStorage.removeItem('td27-history'); } catch { /* nothing was kept */ } if (past) closePast(); else draw(); };
+addEventListener('storage', (e) => { if (e.key !== 'td27-history' && e.key !== null) return; const t = past?.t; hands = readHands(); if (past) past = hands.find((h) => h.t === t) ?? past; drawPast(); });
 function theme(t) { document.documentElement.dataset.theme = t; $('theme').textContent = t === 'dark' ? 'Light mode' : 'Dark mode'; }
 theme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
 $('theme').onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; theme(t); try { localStorage.setItem('td27-theme', t); } catch { /* not kept */ } };
@@ -252,7 +294,7 @@ $('anyway').onclick = () => { const a = pending; pending = null; act(a, true); }
 const opts = load('td27-options', {});
 for (const id of ['seat', 'line']) { if ([...$(id).options].some((o) => o.value === opts[id])) $(id).value = opts[id]; }
 if (opts.stopOn === false) $('stopOn').checked = false;
-for (const id of ['seat', 'line', 'stopOn']) $(id).onchange = () => save('td27-options', { seat: $('seat').value, line: $('line').value, stopOn: $('stopOn').checked });
+for (const id of ['seat', 'line', 'stopOn']) $(id).onchange = () => { drawPast(); save('td27-options', { seat: $('seat').value, line: $('line').value, stopOn: $('stopOn').checked }); };
 // The published solve is locked with one shared passphrase. The key is kept, so it is asked once.
 const enter = async (body) => {
   const r = await call('open', body); if (r.key) save('td27-key', r.key); local = r.open && !r.key;

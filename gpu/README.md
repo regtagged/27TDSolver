@@ -20,7 +20,15 @@ thrown away, which keeps about 80% of that and carries from street to street.
 discards in the draw decisions too (`--versions 3`). It agrees with the CPU version to the
 digits printed. `--whole <folder>` solves the paths to the second draw and carries the best
 opponent back to the deal, for the exploitability of the whole hand; it picks up where it
-left off. `tdn.cu` solves two or three players on one explicit
+left off. Its first use showed that sampled solves are easy to steer: `long0` gives up about 70 bb/100
+a seat to an opponent who seeks out the lines it seldom plays.
+
+`full.cu` is the answer to that. It samples nothing: every pass updates all 675 ways to the second
+draw and everything after them, as matrix products, in about 5.4 s on a 3090 and 22 GB. It weighs folds
+and showdowns by the odds that the hands share no card, discards included, and prints the
+exploitability of the whole hand as it goes, within its own memory of the past (the full betting is
+known to the best opponent; hands are in groups of equal strength after the last draw). `last.cpp`
+and `deep.cu` read its files, for an independent check. `tdn.cu` solves two or three players on one explicit
 public graph. Both are Monte Carlo CFR (Discounted CFR weights) on CUDA.
 
     python gpu/abstraction.py                    # writes gpu/abs.bin, ~1 minute

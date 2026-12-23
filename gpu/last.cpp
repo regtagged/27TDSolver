@@ -82,7 +82,18 @@ static u64 slot(const Pub &s, int st, int node, int cls) { u64 i;
     default: i = (u64)(((s.key * 400 + s.d1 * 16 + s.d2) * 9 + s.d3) * 10 + node) * B6 + bk6[cls]; }
   return off[st] + i * actionsAt(st); }
 static int legal(int st, int node) { if (st & 1) return 63; const Round &r = st ? POST : PRE; int m = 0; for (int a = 0; a < 3; a++) if (r.next[node][a] != -99) m |= 1 << a; if (st == 0 && node == 0) m &= ~2; return m; }
+// full.cu's tables: every hand class up to the last draw, FB groups of equal strength after it,
+// and more of the public history. Row numbers here; a row is NC (or FB) hands wide.
+static const int FROWS = 26, FROW[10][3] = { {-1,0,1},{-1,2,3},{4,5,6},{7,8,9},{10,11,12},{13,14,-1},{15,16,17},{18,19,20},{21,22,23},{24,25,-1} };
+static int FB = 0; static const uint16_t *fullB = nullptr, *fullP = nullptr;   // class to group; stored chances in 65535ths
+static int cat1(int k) { return k < 2 ? 0 : k == 2 ? 1 : 2; }                   // first draws remembered as 0-1, 2, 3 or more
+static int cats(const Pub &s) { return cat1(s.d1 / 5) * 3 + cat1(s.d1 % 5); }
+static u64 fullOff(int st) { u64 n[STAGES] = { 24ull * NC, 18ull * 6 * NC, 75ull * FROWS * NC, 675ull * 5 * 6 * NC, 3888ull * FROWS * NC, 5184ull * 4 * 6 * NC, 46656ull * FROWS * FB }, z = 0; for (int i = 0; i < st; i++) z += n[i]; return z; }
+static u64 fullSpot(const Pub &s, int st) { switch (st) { case 0: return 0; case 1: return s.pre * 6; case 2: return s.pre * 25 + s.d1; case 3: return ((s.pre * 25 + s.d1) * 9 + s.r1) * 5; case 4: return ((s.pre * 9 + s.r1) * 9 + cats(s)) * 16 + s.d2; case 5: return ((s.key * 9 + cats(s)) * 16 + s.d2) * 4; default: return ((s.key * 9 + cats(s)) * 16 + s.d2) * 9 + s.d3; } }
 static void strategy(const Pub &s, int st, int node, int cls, float *p) {
+  if (fullP) { int W = st == 6 ? FB : NC, h = st == 6 ? fullB[cls] : cls, n = st & 1 ? 6 : 3; u64 at = fullSpot(s, st); if (st & 1) at += node ? 1 + std::min(node - 1, st == 1 ? 4 : st == 3 ? 3 : 2) : 0;
+    const uint16_t *t = fullP + fullOff(st) + at * (st & 1 ? 6 : st ? FROWS : 0) * W; int m = legal(st, node), k = 0; float z = 0;
+    for (int a = 0; a < n; a++) { int row = st & 1 ? a : st ? FROW[node][a] : node * 3 + a; p[a] = (m >> a & 1) ? t[(u64)row * W + h] : 0; z += p[a]; k += m >> a & 1; } for (int a = 0; a < n; a++) p[a] = z > 0 ? p[a] / z : (m >> a & 1) ? 1.f / k : 0; return; }
   const float *t = avg + slot(s, st, node, cls); int n = actionsAt(st), m = legal(st, node), k = 0; float z = 0;
   for (int a = 0; a < n; a++) { p[a] = (m >> a & 1) && t[a] > 0 ? t[a] : 0; z += p[a]; k += m >> a & 1; }
   for (int a = 0; a < n; a++) p[a] = z > 1e-20f ? p[a] / z : (m >> a & 1) ? 1.f / k : 0; }
@@ -248,22 +259,27 @@ static void drawTables() {
   for (int f = 0; f < 2; f++) for (auto &v : D.out[f]) { double z = 0; for (auto &e : v) z += e.p; for (auto &e : v) e.p = (float)(e.p / z); }
   for (int h = 0; h < NC; h++) for (int i = 0; i < 5; i++) { int m = 31 ^ 1 << i, k = D.kept[h * 32 + m]; float f = D.suited[h * 32 + m]; int n[13] = { 0 }; for (int j = 0; j < 5; j++) n[rk[h][j]]++; D.at[h * 5 + i] = D.one.size();
       for (int x = 0; x < 13; x++) { int left = 4 - n[x]; if (left <= 0) continue; int q[5], z = 0; for (int j = 0; j < 5; j++) if (j != i) q[z++] = rk[h][j]; q[4] = x; std::sort(q, q + 5); bool flat = q[0] < q[1] && q[1] < q[2] && q[2] < q[3] && q[3] < q[4]; if (q[0] == q[4]) continue; int a = idx(q);
-        double p = left / 47., pf = flat && x != rk[h][i] ? f / 47. : 0; D.one.push_back({ (uint16_t)str[cid[a]], (float)(p - pf) }); if (pf > 0) D.one.push_back({ (uint16_t)str[cid[a + 6188]], (float)pf }); } }
+        double p = left / 47., pf = flat && (x != rk[h][i] || !fl[h]) ? f / 47. : 0; D.one.push_back({ (uint16_t)str[cid[a]], (float)(p - pf) }); if (pf > 0) D.one.push_back({ (uint16_t)str[cid[a + 6188]], (float)pf }); } }
   D.at[NC * 5] = D.one.size();
 }
 struct Choice { std::vector<Vec> p; Choice() : p(32, Vec(NC, 0)) {} };   // [mask kept][strength]
 static int cutOf(int m) { for (int i = 0; i < 5; i++) if (!(m >> i & 1)) return i; return 0; }
+// The tables above deal from everything but the cards kept, so they could give back a card just
+// thrown. Taking out the draws that hold some thrown cards, by inclusion and exclusion, makes
+// them exact: those draws are the ones from keeping these cards too. This is the share of
+// "keep `sup`" in "keep `m`", for m inside sup.
+HD inline float share(int m, int sup) { const float W[6] = { 2598960, 249900, 19600, 1176, 48, 1 }, ways[6] = { 1, 47, 1081, 16215, 178365, 1533939 }; int a = 0, b = 0; for (int i = 0; i < 5; i++) { a += m >> i & 1; b += sup >> i & 1; } return ((b - a) & 1 ? -1 : 1) * W[b] / ways[5 - a]; }
 // Where a range goes when it draws k by `ch`.
 static Vec forward(const Vec &r, const Choice &ch, int k) { Vec o(NC, 0); if (k == 0) { for (int h = 0; h < NC; h++) o[h] = r[h] * ch.p[31][h]; return o; }
   if (k == 1) { for (int m = 0; m < 32; m++) if (popc(m) == 4) { int i = cutOf(m); for (int h = 0; h < NC; h++) { float x = r[h] * ch.p[m][h]; if (x > 0) for (uint32_t e = D.at[h * 5 + i]; e < D.at[h * 5 + i + 1]; e++) o[D.one[e].to] += x * D.one[e].p; } } return o; }
-  Vec a[2]; a[0].assign(D.n, 0); a[1].assign(D.n, 0); for (int m = 0; m < 32; m++) if (popc(m) == 5 - k) for (int h = 0; h < NC; h++) { float x = r[h] * ch.p[m][h]; if (x > 0) { float f = k == 5 ? 0 : D.suited[h * 32 + m]; int t = D.kept[h * 32 + m]; a[1][t] += x * f; a[0][t] += x * (1 - f); } }
-  for (int f = 0; f < 2; f++) for (int t = 0; t < D.n; t++) if (a[f][t] > 0) for (auto &e : D.out[f][t]) o[e.to] += a[f][t] * e.p; return o; }
+  Vec a[2]; a[0].assign(D.n, 0); a[1].assign(D.n, 0); for (int m = 0; m < 32; m++) if (popc(m) == 5 - k) for (int S = m; S < 32; S = (S + 1) | m) { float g = share(m, S); for (int h = 0; h < NC; h++) { float x = r[h] * ch.p[m][h] * g; if (x == 0) continue; if (S == 31) { o[h] += x; continue; } float f = S ? D.suited[h * 32 + S] : 0; int t = D.kept[h * 32 + S]; a[1][t] += x * f; a[0][t] += x * (1 - f); } }
+  for (int f = 0; f < 2; f++) for (int t = 0; t < D.n; t++) if (a[f][t] != 0) for (auto &e : D.out[f][t]) o[e.to] += a[f][t] * e.p; for (float &x : o) x = std::max(x, 0.f); return o; }
 // What each way of drawing k is worth, given what each hand is worth afterwards.
 static void backward(const Vec &v, int k, std::vector<Vec> &u) {
   if (k == 0) { u[31] = v; return; }
   if (k == 1) { for (int m = 0; m < 32; m++) if (popc(m) == 4) { int i = cutOf(m); u[m].resize(NC); for (int h = 0; h < NC; h++) { float x = 0; for (uint32_t e = D.at[h * 5 + i]; e < D.at[h * 5 + i + 1]; e++) x += D.one[e].p * v[D.one[e].to]; u[m][h] = x; } } return; }
-  Vec a[2]; for (int f = 0; f < 2; f++) { a[f].assign(D.n, 0); for (int t = 0; t < D.n; t++) if (D.cards[t] == 5 - k) { float x = 0; for (auto &e : D.out[f][t]) x += e.p * v[e.to]; a[f][t] = x; } }
-  for (int m = 0; m < 32; m++) if (popc(m) == 5 - k) { u[m].resize(NC); for (int h = 0; h < NC; h++) { float f = k == 5 ? 0 : D.suited[h * 32 + m]; int t = D.kept[h * 32 + m]; u[m][h] = f * a[1][t] + (1 - f) * a[0][t]; } } }
+  Vec a[2]; for (int f = 0; f < 2; f++) { a[f].assign(D.n, 0); for (int t = 0; t < D.n; t++) if (D.cards[t] >= 5 - k && D.cards[t] < 5) { float x = 0; for (auto &e : D.out[f][t]) x += e.p * v[e.to]; a[f][t] = x; } }
+  for (int m = 0; m < 32; m++) if (popc(m) == 5 - k) { u[m].assign(NC, 0); for (int S = m; S < 32; S = (S + 1) | m) { float g = share(m, S); for (int h = 0; h < NC; h++) { if (S == 31) { u[m][h] += g * v[h]; continue; } float f = S ? D.suited[h * 32 + S] : 0; int t = D.kept[h * 32 + S]; u[m][h] += g * (f * a[1][t] + (1 - f) * a[0][t]); } } } }
 
 struct Plan { Choice bb, btn[6]; std::vector<Policy> last; Plan() : last(36) {} };
 struct Tail { float c; Vec r[2]; std::vector<Spot> sp; };       // sp[bb's draw * 6 + btn's]
@@ -350,6 +366,8 @@ static bool loadAll(const std::string &abs, const std::string &load) {
   for (int n = 0; n < 20; n++) for (int k = 0; k < 6; k++) CH[n][k] = k == 0 ? 1 : n == 0 ? 0 : CH[n-1][k-1] + CH[n-1][k];
   { std::vector<int> o(NC); std::iota(o.begin(), o.end(), 0); std::sort(o.begin(), o.end(), [](int a, int b) { return str[a] < str[b]; }); byStr.resize(NC); for (int i = 0; i < NC; i++) { byStr[i] = o[i]; if (i && str[o[i]] == str[o[i-1]]) { fprintf(stderr, "two hands of equal strength\n"); return false; } } for (int i = 0; i < NC; i++) str[o[i]] = i; }
   u64 cnt[STAGES] = { 8ull * NC, 21ull * NC, 750ull * NC, 4725ull * B3, 108000ull * B4, (u64)KEYS * 2400 * B4, (u64)KEYS * 36000 * B6 }; off[0] = 0; for (int i = 0; i < STAGES; i++) off[i + 1] = off[i] + cnt[i] * actionsAt(i);
+  if (FILE *f = fopen(load.c_str(), "rb")) { char m[8] = { 0 }; int b = 0; size_t k = fread(m, 1, 8, f) + fread(&b, 4, 1, f); fclose(f);
+    if (k == 9 && !memcmp(m, "NL27FULL", 8)) { FB = b; int fd = open(load.c_str(), O_RDONLY); struct stat sb; if (fd < 0 || fstat(fd, &sb) || (u64)sb.st_size != 4096 + 65536 + 2 * fullOff(7)) { fprintf(stderr, "%s is cut short\n", load.c_str()); return false; } const char *x = (const char *)mmap(nullptr, sb.st_size, PROT_READ, MAP_SHARED, fd, 0); if (x == MAP_FAILED) return false; fullB = (const uint16_t *)(x + 4096); fullP = (const uint16_t *)(x + 4096 + 65536); return true; } }
   int fd = open(load.c_str(), O_RDONLY); struct stat sb; if (fd < 0 || fstat(fd, &sb) || (u64)sb.st_size != off[STAGES] * 4) { fprintf(stderr, "%s does not match abs.bin\n", load.c_str()); return false; }
   avg = (const float *)mmap(nullptr, sb.st_size, PROT_READ, MAP_SHARED, fd, 0); if (avg == MAP_FAILED) { perror("mmap"); return false; }
 

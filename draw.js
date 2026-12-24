@@ -14,22 +14,22 @@ export const DRAWS = 3;
 const popcount = (x) => { let n = 0; for (; x; x &= x - 1) n += 1; return n; };
 
 /**
- * What one side's hands become after throwing `k` cards. hands: { n, live, h, cl, lo, hi }, h five
- * cards each. The first `live` are the range; the rest learn beside it, and catch every card there is.
+ * What one side's hands become after throwing `k` cards. hands: { n, live, h, cl, lo, hi }, h the
+ * cards of each. The first `live` are the range; the rest learn beside it, and from `rich` on (or from `live`) catch every card there is.
  */
 export function catches(v, hands, k, keepOf, each = 3) {
-  const { n, live } = hands; const off = [0]; const own = []; const cl = []; const h = []; const lo = []; const hi = []; const seen = []; const one = new Uint8Array(5);
-  const add = (i, c, a, b, from) => { for (let q = 0; q < 5; q += 1) h.push(from[q]); own.push(i); cl.push(c); lo.push(a); hi.push(b); };
+  const { n, live } = hands; const off = [0]; const own = []; const cl = []; const h = []; const lo = []; const hi = []; const seen = []; const z = v.size; const one = new Uint8Array(z);
+  const add = (i, c, a, b, from) => { for (let q = 0; q < z; q += 1) h.push(from[q]); own.push(i); cl.push(c); lo.push(a); hi.push(b); };
   for (let i = 0; i < n; i += 1) {
     const a = hands.lo[i]; const b = hands.hi[i];
-    if (!k) { add(i, hands.cl[i], a, b, hands.h.subarray(i * 5, i * 5 + 5)); seen.push([hands.cl[i]]); off.push(own.length); continue; }
-    const keep = keepOf(hands.cl[i], k); const src = hands.h.subarray(i * 5, i * 5 + 5); const got = []; const many = i < live ? each : k === 1 ? 52 : 80;
+    if (!k) { add(i, hands.cl[i], a, b, hands.h.subarray(i * z, i * z + z)); seen.push([hands.cl[i]]); off.push(own.length); continue; }
+    const src = hands.h.subarray(i * z, i * z + z); const was = hands.cl[i]; const keep = keepOf(was, k, src); const got = []; const many = i < (hands.rich ?? live) ? each : k === 1 ? 52 : 80;
     if (k === 1) {
-      const held = [...src].filter((c, q) => keep >> q & 1); const can = [];
-      for (let c = 0; c < 52; c += 1) if (!(c < 26 ? a >> c & 1 : b >> (c - 26) & 1)) { for (let q = 0; q < 4; q += 1) one[q] = held[q]; one[4] = c; const x = v.classify(one, 0); got.push(x); can.push([c, x]); }
+      const held = [...src].filter((c, q) => keep >> q & 1); const can = []; const base = v.threw(src, 0, keep, was);
+      for (let c = 0; c < 52; c += 1) if (!(c < 26 ? a >> c & 1 : b >> (c - 26) & 1)) { for (let q = 0; q < z - 1; q += 1) one[q] = held[q]; one[z - 1] = c; const x = v.classify(one, 0, base); got.push(x); can.push([c, x]); }
       const got5 = (c) => [...held, c];
       for (let e = 0; e < Math.min(many, can.length); e += 1) { const j = e + Math.floor(Math.random() * (can.length - e)); [can[e], can[j]] = [can[j], can[e]]; const [c, x] = can[e]; add(i, x, c < 26 ? a | 1 << c : a, c < 26 ? b : b | 1 << (c - 26), got5(c)); }
-    } else for (let e = 0; e < 100; e += 1) { one.set(src); v.lo = a; v.hi = b; const x = v.redraw(one, 0, keep); got.push(x); if (e < many) add(i, x, v.lo, v.hi, one); }
+    } else for (let e = 0; e < 100; e += 1) { one.set(src); v.lo = a; v.hi = b; const x = v.redraw(one, 0, keep, was); got.push(x); if (e < many) add(i, x, v.lo, v.hi, one); }
     seen.push(got); off.push(own.length);
   }
   const m = own.length; const from = new Uint32Array(m + 1); for (let j = 0; j < m; j += 1) from[j + 1] = from[j] + popcount(lo[j]) + popcount(hi[j]);
@@ -136,5 +136,19 @@ export async function learn({ n, draws, passes = 30, warm = 2, ask }) {
   return { draws: sum, worth };
 }
 
-/** How much likelier than its share a pair of hands is to share no card once a and b are drawn, held g0 and g1 cards before. */
-export const apart = (g0, g1, a, b) => { let z = 1; for (let i = 0; i < a; i += 1) z *= (52 - g0 - g1 - i) / (52 - g0 - i); for (let i = 0; i < b; i += 1) z *= (52 - g0 - g1 - a - i) / (52 - g1 - i); return 1 / z; };
+/** How much of B, weighted by w for each of its hands, shares no card with each catch of A: a product over the catch's cards, as worth() has it. */
+export function meets(A, B, w, step = 1) {
+  const T = new Float64Array(53); for (let i = 0; i < B.live; i += 1) { const x = w ? w[i] : 1; if (!(x > 0)) continue; const y = x / B.live / (B.off[i + 1] - B.off[i]); for (let j = B.off[i]; j < B.off[i + 1]; j += 1) { T[52] += y; for (let k = B.from[j]; k < B.from[j + 1]; k += 1) T[B.cards[k]] += y; } }
+  const o = new Float64Array(Math.ceil(A.n / step)); if (!(T[52] > 0)) return o; for (let j = 0, at = 0; j < A.n; j += step, at += 1) { let x = T[52]; for (let k = A.from[j]; k < A.from[j + 1]; k += 1) x *= Math.max(0, 1 - T[A.cards[k]] / T[52]); o[at] = x; } return o;
+}
+
+/**
+ * What to multiply each pair of draws by, [big blind's * 3 + button's], so that drawing does not
+ * change how often two hands meet. They hold more cards after it, and so share one more often, but
+ * a deal where they do cannot happen. Taken from the hands themselves, as meets() sees them: the
+ * exact odds would not undo what its product gets wrong, which grows with the cards held.
+ */
+export function fair(sets) {
+  const mean = (a, b) => { let z = 0; for (const [A, B] of [[sets[0][a], sets[1][b]], [sets[1][b], sets[0][a]]]) { const x = meets(A, B, null, Math.max(1, Math.floor(A.off[A.live] / 4000))); let y = 0; const n = Math.floor(A.off[A.live] / Math.max(1, Math.floor(A.off[A.live] / 4000))); for (let i = 0; i < n; i += 1) y += x[i]; z += y / n / 2; } return z; };
+  const before = mean(0, 0); return Array.from({ length: DRAWS * DRAWS }, (_, i) => before / Math.max(mean((i / DRAWS) | 0, i % DRAWS), 1e-9));
+}

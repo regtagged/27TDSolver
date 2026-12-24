@@ -58,7 +58,8 @@ li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
 </section></form>
 <main hidden>
 <header>
-  <h1>2-7 triple draw trainer</h1>
+  <h1 id="title">2-7 triple draw trainer</h1>
+  <label id="games" hidden>Game <select id="game"><option value="">2-7 triple draw</option><option value="badugi">Badugi</option><option value="three-seven">2-7, three-handed</option><option value="three-badugi">Badugi, three-handed</option></select></label>
   <label>Seat <select id="seat"><option value="">Random</option><option value="1">Button</option><option value="0">Big blind</option></select></label>
   <label><input type="checkbox" id="stopOn" checked> Stop on a blunder of</label>
   <select id="line" aria-label="Blunder size"><option value="0.01">0.01 bb</option><option value="0.1">0.10 bb</option><option value="0.25" selected>0.25 bb</option><option value="0.5">0.50 bb</option><option value="1">1 bb</option></select>
@@ -85,30 +86,35 @@ li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-const R = '23456789TJQKA', S = '♠♥♦♣', SN = ['spades', 'hearts', 'diamonds', 'clubs'];
+// Which game this page plays. Switching loads the page again. Badugi counts the ace low.
+const GAME = (() => { try { const x = localStorage.getItem('td27-game'); return ['badugi', 'three-seven', 'three-badugi'].includes(x) ? x : ''; } catch { return ''; } })(), THREE = GAME.startsWith('three');
+const BADUGI = GAME.endsWith('badugi'), KEY = GAME || 'td27', SIZE = BADUGI ? 4 : 5;
+const SEATS = THREE ? ['Small blind', 'Big blind', 'Button'] : ['Big blind', 'Button'];
+const R = BADUGI ? 'A23456789TJQK' : '23456789TJQKA', S = '♠♥♦♣', SN = ['spades', 'hearts', 'diamonds', 'clubs'];
 const STAGE = ['Before the first draw', 'First draw', 'After the first draw', 'Second draw', 'After the second draw', 'Third draw', 'Final betting', 'Showdown'];
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const bb = (x) => `${x < 0 ? '−' : ''}${Math.abs(x).toFixed(2)}`, signed = (x) => (x > 0 ? '+' : '') + bb(x);
 const name = (c) => R[c >> 2] + S[c & 3];
+const short = (c) => (BADUGI ? name(c) : R[c >> 2]); // suits only say something in badugi
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; /* private window: settings just are not kept */ } };
 let g = null, thrown = new Set(), busy = false, pending = null, reviews = [];
 const zero = { hands: 0, won: 0, made: 0, lost: 0, blunders: 0 };
-let stats = { ...zero, ...load('td27-stats', {}) };
+let stats = { ...zero, ...load(`${KEY}-stats`, {}) };
 const resetStats = el('button', '', 'Reset'); resetStats.setAttribute('aria-label', 'Reset session stats');
-resetStats.onclick = () => { if (!confirm('Set your session stats back to zero?')) return; stats = { ...zero }; save('td27-stats', stats); draw(); };
+resetStats.onclick = () => { if (!confirm('Set your session stats back to zero?')) return; stats = { ...zero }; save(`${KEY}-stats`, stats); draw(); };
 
 // Finished hands stay in this browser, newest first. `past` is the one being looked at.
 const HANDS = 200; let past = null, before = null, dealt = null, kept = true;
 let hands = readHands();
-function readHands() { const x = load('td27-history', []); return Array.isArray(x) ? x.filter((h) => h?.g?.over && Array.isArray(h.g.log) && Array.isArray(h.reviews)).map((h) => ({ ...h, reviews: h.reviews.map(({ facts, ...r }) => r) })) : []; } // facts: left by a feature since removed, and big
+function readHands() { const x = load(`${KEY}-history`, []); return Array.isArray(x) ? x.filter((h) => h?.g?.over && Array.isArray(h.g.log) && Array.isArray(h.reviews)).map((h) => ({ ...h, reviews: h.reviews.map(({ facts, ...r }) => r) })) : []; } // facts: left by a feature since removed, and big
 function remember() {
-  const { seat, stage, cards, theirs, pot, over, log } = g;
-  const h = { t: Date.now(), dealt, g: { seat, stage, cards, theirs, pot, over, log }, reviews: reviews.map(({ open, ...r }) => r) };
+  const { seat, stage, cards, theirs, versus, pot, over, log } = g;
+  const h = { t: Date.now(), dealt, g: { seat, stage, cards, theirs, versus, pot, over, log }, reviews: reviews.map(({ open, ...r }) => r) };
   const short = JSON.parse(JSON.stringify(h, (k, v) => (typeof v === 'number' && !Number.isInteger(v) ? Number(v.toFixed(4)) : v)));
   // Another tab may have added hands. When the browser is out of room, the oldest go first.
   hands = [short, ...(kept ? readHands() : hands)].slice(0, HANDS); const all = hands;
-  for (kept = save('td27-history', hands); !kept && hands.length > 1;) { hands = hands.slice(0, Math.floor(hands.length * 0.8)); kept = save('td27-history', hands); }
+  for (kept = save(`${KEY}-history`, hands); !kept && hands.length > 1;) { hands = hands.slice(0, Math.floor(hands.length * 0.8)); kept = save(`${KEY}-history`, hands); }
   if (!kept) hands = all;
 }
 function openPast(h) { if (busy) return; if (!past) before = shown; past = h; const worst = h.reviews.reduce((a, r) => (!a || r.loss > a.loss ? r : a), null); showReview(worst); draw(); }
@@ -121,15 +127,15 @@ function drawPast() {
   $('past').replaceChildren(...hands.map((h) => {
     const li = el('li'), b = el('button'), lost = h.reviews.reduce((z, r) => z + (r.rough ? 0 : r.loss), 0), bad = h.reviews.filter(blunder).length;
     b.append(el('span', '', (h.dealt || h.g.cards).map(name).join(' ')), el('span', h.g.over.won < 0 ? 'bad' : h.g.over.won > 0 ? 'good' : '', `${signed(h.g.over.won)} bb`),
-      el('span', 'soft', `${h.g.seat ? 'Button' : 'Big blind'} · ${when(h.t)}`), el('span', bad ? 'bad fine' : 'soft', bad ? `${bad} ${bad > 1 ? 'blunders' : 'blunder'}, −${lost.toFixed(2)}` : lost >= 0.005 ? `EV lost ${lost.toFixed(2)}` : h.reviews.every((r) => r.rough) ? 'Not graded' : h.reviews.some((r) => r.rough) ? 'No graded mistakes' : 'No mistakes'));
+      el('span', 'soft', `${SEATS[h.g.seat]} · ${when(h.t)}`), el('span', bad ? 'bad fine' : 'soft', bad ? `${bad} ${bad > 1 ? 'blunders' : 'blunder'}, −${lost.toFixed(2)}` : lost >= 0.005 ? `EV lost ${lost.toFixed(2)}` : h.reviews.every((r) => r.rough) ? 'Not graded' : h.reviews.some((r) => r.rough) ? 'No graded mistakes' : 'No mistakes'));
     b.setAttribute('aria-current', h === past); b.disabled = busy; b.onclick = () => openPast(h); li.append(b); return li;
   }));
   $('past').scrollTop = at; if (had >= 0) $('past').querySelectorAll('button')[had]?.focus({ preventScroll: true });
 }
 
-const worker = new Worker('worker.js', { type: 'module' }), waiting = new Map(); let asked = 0;
+const worker = new Worker(GAME ? `worker.js?${GAME}` : 'worker.js', { type: 'module' }), waiting = new Map(); let asked = 0;
 worker.onmessage = ({ data }) => {
-  if (data.busy) { $('msg').textContent = 'The solver is working out the last draw…'; return; }
+  if (data.busy) { $('msg').textContent = data.busy === 4 ? 'The solver is working out the bets from here…' : 'The solver is working out the last draw…'; return; }
   if (data.size) {
     const mb = (x) => (x / 1e6).toFixed(1);
     if (data.piece) $('msg').textContent = `Loading this line, ${mb(data.got)} of ${mb(data.size)} MB…`;
@@ -150,7 +156,7 @@ async function run(work, note) {
 let showGone = false;
 $('showGone').onclick = () => { showGone = !showGone; draw(); };
 function drawGone(g) {
-  const at = (seat) => (g?.log ?? []).filter((e) => e.seat === seat && e.draw && e.thrown.length); const sides = g ? [['Your discards', at(g.seat)], ['Solver\u2019s discards', at(1 - g.seat)]].filter(([, x]) => x.length) : [];
+  const at = (seat) => (g?.log ?? []).filter((e) => e.seat === seat && e.draw && e.thrown.length); const sides = g ? [['Your discards', at(g.seat)], ['Solver\u2019s discards', at(rival(g))]].filter(([, x]) => x.length) : [];
   $('gone').hidden = !g; $('showGone').disabled = !sides.length; $('showGone').textContent = showGone ? 'Hide discards' : 'Show discards'; $('showGone').setAttribute('aria-expanded', showGone);
   $('goneList').hidden = !showGone || !sides.length;
   $('goneList').replaceChildren(...(showGone ? sides : []).map(([title, draws]) => { const d = el('div'); d.append(el('span', 'soft', title), ...draws.map((e) => { const x = el('div', 'gone'); x.setAttribute('role', 'img'); x.setAttribute('aria-label', `${STAGE[e.stage]}: ${e.thrown.map((c) => `${R[c >> 2]} of ${SN[c & 3]}`).join(', ')}`); x.title = STAGE[e.stage]; x.append(...e.thrown.map((c) => { const k = cardEl(c); k.classList.add('tiny'); return k; })); return x; })); return d; }));
@@ -161,7 +167,7 @@ const deal = () => run(async () => {
 }, 'Dealing…');
 
 function act(a, force = false) {
-  let keep = 31; for (const i of thrown) keep &= ~(1 << i);
+  let keep = (1 << SIZE) - 1; for (const i of thrown) keep &= ~(1 << i);
   if (!(g.stage & 1)) keep = 0;
   const retrying = reviews.length && reviews.at(-1).open;
   return run(async () => {
@@ -177,7 +183,7 @@ function act(a, force = false) {
     pending = next.held ? a : null; g = next;
     if (!next.held) thrown.clear();
     if (g.over) { stats.hands += 1; stats.won += g.over.won; remember(); }
-    save('td27-stats', stats);
+    save(`${KEY}-stats`, stats);
   }, force ? 'Playing on…' : 'Checking your play…');
 }
 
@@ -199,19 +205,19 @@ function draw() {
   drawHand(past ? past.g : g, past ? past.reviews : reviews, past ? null : pending, add);
 }
 function drawHand(g, reviews, pending, add) {
-  const drawing = (g.stage & 1) && !g.over; const [me, op] = g.seat ? ['Button', 'Big blind'] : ['Big blind', 'Button'];
-  $('oppName').textContent = `Solver (${op.toLowerCase()})`; $('meName').textContent = `You (${me.toLowerCase()})`;
+  const drawing = (g.stage & 1) && !g.over; const vs = rival(g);
+  $('oppName').textContent = vs < 0 ? 'Solvers' : `Solver (${SEATS[vs].toLowerCase()})`; $('meName').textContent = `You (${SEATS[g.seat].toLowerCase()})`;
   const say = (e) => tell(e, g.seat); const drew = (seat) => g.log.filter((e) => e.seat === seat && e.draw !== undefined).map((e) => e.draw || 'pat').join(', ');
-  for (const [id, seat] of [['oppDrew', 1 - g.seat], ['meDrew', g.seat]]) $(id).textContent = drew(seat) ? `Draws: ${drew(seat)}` : '';
+  for (const [id, seat] of [['oppDrew', vs], ['meDrew', g.seat]]) $(id).textContent = drew(seat) ? `Draws: ${drew(seat)}` : '';
   // Up top: the newest action, then what led to it on this street.
   const now = g.log.at(-1); const same = now ? g.log.filter((e) => e.stage === now.stage && e !== now) : [];
   $('last').replaceChildren(el('b', '', now ? say(now) : 'You are first to act'), el('span', '', now ? [STAGE[now.stage], ...same.map((e) => say(e))].join(' · ') : STAGE[0]));
   if (past) $('last').replaceChildren(el('b', '', `Past hand, ${when(past.t)}`), el('span', '', past.dealt ? `You were dealt ${past.dealt.map(name).join(' ')}` : ''));
   $('pot').textContent = `Pot ${g.pot} bb`;
   if (g.over) $('pot').textContent = g.over.won > 0 ? `You win ${bb(g.over.won)} bb` : g.over.won < 0 ? `You lose ${bb(-g.over.won)} bb` : 'Split pot';
-  $('opp').replaceChildren(...(g.theirs ? g.theirs.map((c) => cardEl(c)) : [0, 1, 2, 3, 4].map(() => el('div', 'c back'))));
+  $('opp').replaceChildren(...(g.theirs ? g.theirs.map((c) => cardEl(c)) : Array.from({ length: SIZE }, () => el('div', 'c back'))));
   $('me').replaceChildren(...g.cards.map((c, i) => cardEl(c, i, drawing)));
-  if (!busy) $('msg').textContent = g.over ? (g.over.how === 'fold' ? (g.over.by === g.seat ? 'You folded.' : 'The solver folded.') : 'Showdown.') : pending !== null ? '' : drawing ? 'Click the cards you want to throw away.' : g.owe ? `${bb(g.owe)} bb to call.` : 'Your turn.';
+  if (!busy) $('msg').textContent = g.over ? (g.over.how === 'three' ? 'All three are in for four bets. That pot is not played out here: you are paid what your hand is worth in it on average.' : g.over.how === 'fold' ? (g.over.by === g.seat ? 'You folded.' : THREE && !g.theirs ? 'The others folded.' : 'The solver folded.') : 'Showdown.') : pending !== null ? '' : drawing ? 'Click the cards you want to throw away.' : g.owe ? `${bb(g.owe)} bb to call.` : 'Your turn.';
   if (past) { const i = hands.indexOf(past); add('Older', () => openPast(hands[i + 1]), false, i < 0 || i + 1 >= hands.length); add('Newer', () => openPast(hands[i - 1]), false, i < 1); add('Close', closePast, true); }
   else if (g.over) add('Next hand', deal, true);
   else if (pending === null) {
@@ -233,13 +239,15 @@ function drawHand(g, reviews, pending, add) {
     log.append(li);
   });
 }
+// The other seat in the hand, or -1 while two others are.
+function rival(g) { return THREE ? g.versus ?? -1 : 1 - g.seat; }
 function tell(e, seat) {
-  const you = e.seat === seat; const who = you ? 'You' : 'Solver';
+  const you = e.seat === seat; const who = you ? 'You' : THREE ? SEATS[e.seat] : 'Solver';
   if (e.draw === undefined) return `${who} ${you ? e.label.replace(/s$/, '') : e.label}`;
   return e.draw ? `${who} ${you ? 'draw' : 'draws'} ${e.draw}` : `${who} ${you ? 'stand' : 'stands'} pat`;
 }
 function wrongCards(r) {
-  const held = (o) => r.cards.filter((c, i) => o.keep >> i & 1).map((c) => R[c >> 2]).join('') || 'nothing';
+  const held = (o) => r.cards.filter((c, i) => o.keep >> i & 1).map(short).join(BADUGI ? ' ' : '') || 'nothing';
   return `Right number of cards, but the wrong ones: keep ${held(r.opts[r.ref])}, not ${held(r.opts[r.chosen])}.`;
 }
 let shown = null;
@@ -256,7 +264,7 @@ function showReview(r) {
     for (const x of ['Option', 'How often', 'EV from here (bb)', 'vs best']) hr.append(el('th', '', x));
   h.append(hr); t.append(h, b); const top = r.top;
   r.opts.map((o, i) => [o, i]).sort((x, y) => y[0].play - x[0].play || y[0].ev - x[0].ev).forEach(([o, i]) => {
-    const tr = el('tr', i === r.chosen ? 'you' : ''); const keep = r.cards.filter((c, j) => o.keep >> j & 1).map((c) => R[c >> 2]).join('');
+    const tr = el('tr', i === r.chosen ? 'you' : ''); const keep = r.cards.filter((c, j) => o.keep >> j & 1).map(short).join(BADUGI ? ' ' : '');
     const first = el('td', '', o.label + (i === r.chosen ? ' (you)' : '')); if (r.stage & 1 && o.a) first.append(el('div', 'soft', keep ? `keep ${keep}` : 'keep nothing'));
     tr.append(first, el('td', '', `${Math.round(o.play * 100)}%`), el('td', '', signed(Math.abs(o.ev + r.paid) < 0.005 ? 0 : o.ev + r.paid)), el('td', '', i === r.best ? '' : o.close ? 'about even' : o.unsure ? 'untested' : signed(o.ev - top)));
     b.append(tr);
@@ -268,17 +276,23 @@ function showReview(r) {
   const off = r.opts.filter((o) => !r.rough && !o.close && !o.unsure && o.freq >= 0.2).sort((x, y) => y.freq - x.freq)[0];
   if (off) box.append(el('p', 'soft', `The solver itself would ${off.label.toLowerCase()} ${Math.round(off.freq * 100)}% of the time here. That is one of its weak spots: it is worth less with your cards.`));
 }
-$('forget').onclick = () => { if (!confirm('Delete every past hand saved in this browser?')) return; hands = []; try { localStorage.removeItem('td27-history'); } catch { /* nothing was kept */ } if (past) closePast(); else draw(); };
-addEventListener('storage', (e) => { if (e.key !== 'td27-history' && e.key !== null) return; const t = past?.t; hands = readHands(); if (past) past = hands.find((h) => h.t === t) ?? past; drawPast(); });
+$('forget').onclick = () => { if (!confirm('Delete every past hand saved in this browser?')) return; hands = []; try { localStorage.removeItem(`${KEY}-history`); } catch { /* nothing was kept */ } if (past) closePast(); else draw(); };
+addEventListener('storage', (e) => { if (e.key !== `${KEY}-history` && e.key !== null) return; const t = past?.t; hands = readHands(); if (past) past = hands.find((h) => h.t === t) ?? past; drawPast(); });
 function theme(t) { document.documentElement.dataset.theme = t; $('theme').textContent = t === 'dark' ? 'Light mode' : 'Dark mode'; }
 theme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
 $('theme').onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; theme(t); try { localStorage.setItem('td27-theme', t); } catch { /* not kept */ } };
 $('retry').onclick = () => { pending = null; thrown.clear(); draw(); };
 $('anyway').onclick = () => { const a = pending; pending = null; act(a, true); };
-const opts = load('td27-options', {});
+if (GAME) { const t = `${THREE ? 'Three-handed ' : ''}${BADUGI ? THREE ? 'badugi' : 'Badugi' : '2-7'} trainer`; document.title = t; $('title').textContent = t; }
+if (THREE) $('seat').replaceChildren(...[['', 'Random'], ['2', 'Button'], ['0', 'Small blind'], ['1', 'Big blind']].map(([v, t]) => { const o = el('option', '', t); o.value = v; return o; }));
+// Only the games whose files are here are offered.
+$('game').value = GAME; $('games').hidden = !GAME;
+for (const o of [...$('game').options]) if (o.value && o.value !== GAME) { o.hidden = o.disabled = true; fetch(`data/${o.value}/manifest.json`, { method: 'HEAD' }).then((r) => { if (r.ok) { o.hidden = o.disabled = false; $('games').hidden = false; } }).catch(() => { /* not here */ }); }
+$('game').onchange = () => { try { localStorage.setItem('td27-game', $('game').value); } catch { return; } location.reload(); };
+const OPTS = THREE ? 'td27-options-three' : 'td27-options', opts = load(OPTS, {}); // seats are numbered differently
 for (const id of ['seat', 'line']) { if ([...$(id).options].some((o) => o.value === opts[id])) $(id).value = opts[id]; }
 if (opts.stopOn === false) $('stopOn').checked = false;
-for (const id of ['seat', 'line', 'stopOn']) $(id).onchange = () => { drawPast(); save('td27-options', { seat: $('seat').value, line: $('line').value, stopOn: $('stopOn').checked }); };
+for (const id of ['seat', 'line', 'stopOn']) $(id).onchange = () => { drawPast(); save(OPTS, { seat: $('seat').value, line: $('line').value, stopOn: $('stopOn').checked }); };
 // The published solve is locked with one shared passphrase. The key is kept, so it is asked once.
 const enter = async (body) => {
   const r = await call('open', body); if (r.key) save('td27-key', r.key);

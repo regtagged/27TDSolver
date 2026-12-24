@@ -36,7 +36,7 @@ button.c:disabled{opacity:1}.c[aria-pressed=true]{transform:translateY(10px);bor
 #stop div{display:flex;flex-wrap:wrap;gap:8px}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:15px}th{font-weight:400;color:var(--soft);font-size:13px}
 th,td{text-align:right;padding:6px 3px;border-top:1px solid var(--line)}thead th{border:0}th:first-child,td:first-child{text-align:left}
-tr.you td{font-weight:700}td button{min-height:28px;padding:0 8px;border-radius:6px;font-size:13px;font-weight:400}#ai{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}#ai h3{margin:0 0 6px;font-size:14px}#ai p{margin:0;white-space:pre-wrap}#ai button{margin-top:10px}.bad{color:var(--bad)}.good{color:var(--good)}
+tr.you td{font-weight:700}td button{min-height:28px;padding:0 8px;border-radius:6px;font-size:13px;font-weight:400}.bad{color:var(--bad)}.good{color:var(--good)}
 ol{list-style:none;margin:0;padding:0;font-size:15px}li{padding:3px 0;display:flex;justify-content:space-between;gap:10px}li.st{color:var(--soft);font-size:13px;padding-top:10px}li.st:first-child{padding-top:0}
 li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
 #stats{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 24px;font-size:14px;color:var(--soft);align-items:center}#stats button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}#stats b{color:var(--ink)}
@@ -92,7 +92,6 @@ const bb = (x) => `${x < 0 ? '−' : ''}${Math.abs(x).toFixed(2)}`, signed = (x)
 const name = (c) => R[c >> 2] + S[c & 3];
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; /* private window: settings just are not kept */ } };
-let local = false; // served from this computer, where an AI can be asked
 let g = null, thrown = new Set(), busy = false, pending = null, reviews = [];
 const zero = { hands: 0, won: 0, made: 0, lost: 0, blunders: 0 };
 let stats = { ...zero, ...load('td27-stats', {}) };
@@ -102,10 +101,10 @@ resetStats.onclick = () => { if (!confirm('Set your session stats back to zero?'
 // Finished hands stay in this browser, newest first. `past` is the one being looked at.
 const HANDS = 200; let past = null, before = null, dealt = null, kept = true;
 let hands = readHands();
-function readHands() { const x = load('td27-history', []); return Array.isArray(x) ? x.filter((h) => h?.g?.over && Array.isArray(h.g.log) && Array.isArray(h.reviews)) : []; }
+function readHands() { const x = load('td27-history', []); return Array.isArray(x) ? x.filter((h) => h?.g?.over && Array.isArray(h.g.log) && Array.isArray(h.reviews)).map((h) => ({ ...h, reviews: h.reviews.map(({ facts, ...r }) => r) })) : []; } // facts: left by a feature since removed, and big
 function remember() {
   const { seat, stage, cards, theirs, pot, over, log } = g;
-  const h = { t: Date.now(), dealt, g: { seat, stage, cards, theirs, pot, over, log }, reviews: reviews.map(({ asked, answers, open, ...r }) => r) };
+  const h = { t: Date.now(), dealt, g: { seat, stage, cards, theirs, pot, over, log }, reviews: reviews.map(({ open, ...r }) => r) };
   const short = JSON.parse(JSON.stringify(h, (k, v) => (typeof v === 'number' && !Number.isInteger(v) ? Number(v.toFixed(4)) : v)));
   // Another tab may have added hands. When the browser is out of room, the oldest go first.
   hands = [short, ...(kept ? readHands() : hands)].slice(0, HANDS); const all = hands;
@@ -166,7 +165,7 @@ function act(a, force = false) {
   if (!(g.stage & 1)) keep = 0;
   const retrying = reviews.length && reviews.at(-1).open;
   return run(async () => {
-    const next = await call('act', { a, keep, force, stop: $('stopOn').checked, line: Number($('line').value), ai: local });
+    const next = await call('act', { a, keep, force, stop: $('stopOn').checked, line: Number($('line').value) });
     const { review } = next;
     if (review) {
       review.at = g.log.length;
@@ -254,14 +253,12 @@ function showReview(r) {
   const verdict = r.opts[r.chosen].unsure ? 'Not graded: the solver never makes this play here, so it never learned to defend against it.' : r.wrongCards ? `${wrongCards(r)} Gives up about ${bb(r.loss)} bb.` : r.chosen === r.best ? 'Best play.' : !r.loss ? 'Fine: about as good as the best play.' : `Gives up about ${bb(r.loss)} bb.`;
   box.append(el('p', r.loss || r.wrongCards ? 'bad' : 'good', verdict));
   const t = el('table'), h = el('thead'), hr = el('tr'), b = el('tbody');
-  const why = local && r.facts;
-  for (const x of ['Option', 'How often', 'EV from here (bb)', 'vs best', ...(why ? ['Ask the AI'] : [])]) hr.append(el('th', '', x));
+    for (const x of ['Option', 'How often', 'EV from here (bb)', 'vs best']) hr.append(el('th', '', x));
   h.append(hr); t.append(h, b); const top = r.top;
   r.opts.map((o, i) => [o, i]).sort((x, y) => y[0].play - x[0].play || y[0].ev - x[0].ev).forEach(([o, i]) => {
     const tr = el('tr', i === r.chosen ? 'you' : ''); const keep = r.cards.filter((c, j) => o.keep >> j & 1).map((c) => R[c >> 2]).join('');
     const first = el('td', '', o.label + (i === r.chosen ? ' (you)' : '')); if (r.stage & 1 && o.a) first.append(el('div', 'soft', keep ? `keep ${keep}` : 'keep nothing'));
     tr.append(first, el('td', '', `${Math.round(o.play * 100)}%`), el('td', '', signed(Math.abs(o.ev + r.paid) < 0.005 ? 0 : o.ev + r.paid)), el('td', '', i === r.best ? '' : o.close ? 'about even' : o.unsure ? 'untested' : signed(o.ev - top)));
-    if (why) { const td = el('td'); if (!o.close && !o.unsure) { const w = el('button', '', 'Why?'); w.setAttribute('aria-label', `Ask the AI why ${o.label} is worse`); w.onclick = () => askWhy(r, o.label); td.append(w); } tr.append(td); }
     b.append(tr);
   });
   box.append(t);
@@ -269,34 +266,7 @@ function showReview(r) {
   if (r.opts.some((o) => o.unsure)) box.append(el('p', 'soft', 'Untested: the solver never makes that play here and defends badly against it, so its EV looks better than it is.'));
   // The opponent still plays the stored strategy, so say when that disagrees.
   const off = r.opts.filter((o) => !r.rough && !o.close && !o.unsure && o.freq >= 0.2).sort((x, y) => y.freq - x.freq)[0];
-  const answer = r.asked; if (off) box.append(el('p', 'soft', `The solver itself would ${off.label.toLowerCase()} ${Math.round(off.freq * 100)}% of the time here. That is one of its weak spots: it is worth less with your cards.`));
-  if (answer) showAnswer(r);
-}
-// Answers are kept with the review, so asking twice does not cost twice.
-function showAnswer(r) {
-  if (shown !== r) return;
-  const x = r.asked; $('ai')?.remove(); const box = el('div'); box.id = 'ai'; box.append(el('h3', '', `Why not ${x.option.toLowerCase()}?`));
-  const p = el('p', x.error ? 'bad' : '', x.error || x.text || 'Asking Claude…'); if (!x.text && !x.error) p.classList.add('soft'); p.setAttribute('role', 'status'); p.setAttribute('aria-busy', !x.done); box.append(p);
-  if (x.error) { const b = el('button', '', 'Try again'); b.onclick = () => askWhy(r, x.option); box.append(b); }
-  $('rev').append(box);
-}
-async function askWhy(r, option) {
-  r.answers ??= {}; const old = r.answers[option];
-  if (old && !old.error) { r.asked = old; showAnswer(r); return; }
-  const x = r.asked = r.answers[option] = { option, text: '', error: '', done: false }; const update = () => { if (r.asked === x) showAnswer(r); }; update();
-  try {
-    const res = await fetch('ai', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ facts: r.facts, option }) });
-    if (!res.ok) throw new Error('Restart the trainer to turn on the AI.');
-    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader(); let rest = '';
-    for (;;) {
-      const { done, value } = await reader.read(); if (done) break;
-      const lines = (rest + value).split('\n'); rest = lines.pop();
-      for (const l of lines) { const m = JSON.parse(l); if (m.text) x.text += m.text; if (m.error) x.error = m.error; if (m.done) x.done = true; }
-      update();
-    }
-    if (!x.done && !x.error) x.error = 'The answer stopped early. Try again.';
-  } catch (e) { x.error = e instanceof TypeError ? 'The trainer has stopped. Start it again and retry.' : e.message; }
-  update();
+  if (off) box.append(el('p', 'soft', `The solver itself would ${off.label.toLowerCase()} ${Math.round(off.freq * 100)}% of the time here. That is one of its weak spots: it is worth less with your cards.`));
 }
 $('forget').onclick = () => { if (!confirm('Delete every past hand saved in this browser?')) return; hands = []; try { localStorage.removeItem('td27-history'); } catch { /* nothing was kept */ } if (past) closePast(); else draw(); };
 addEventListener('storage', (e) => { if (e.key !== 'td27-history' && e.key !== null) return; const t = past?.t; hands = readHands(); if (past) past = hands.find((h) => h.t === t) ?? past; drawPast(); });
@@ -311,7 +281,7 @@ if (opts.stopOn === false) $('stopOn').checked = false;
 for (const id of ['seat', 'line', 'stopOn']) $(id).onchange = () => { drawPast(); save('td27-options', { seat: $('seat').value, line: $('line').value, stopOn: $('stopOn').checked }); };
 // The published solve is locked with one shared passphrase. The key is kept, so it is asked once.
 const enter = async (body) => {
-  const r = await call('open', body); if (r.key) save('td27-key', r.key); local = r.open && !r.key;
+  const r = await call('open', body); if (r.key) save('td27-key', r.key);
   $('lock').hidden = r.open; document.querySelector('main').hidden = !r.open;
   if (r.open) deal(); else $('pass').focus();
   return r.open;

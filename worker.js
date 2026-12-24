@@ -1,6 +1,5 @@
 /** Runs the trainer's engine beside the page: loads the solve, deals, grades. */
 import { Folded, Solve, Deal } from './engine.js';
-import { facts } from './explain.js';
 import { fits, keyFrom, unseal } from './lock.js';
 
 const { min } = Math;
@@ -123,13 +122,12 @@ const api = {
     return view();
   },
   // With `stop` set, a blunder is priced but not played: the page asks what to do.
-  async act({ a, keep, stop, line, force, ai }, solve) {
+  async act({ a, keep, stop, line, force }, solve) {
     let review = owed?.review ?? null;
     if (!owed && !force) {
       const { pot, owe } = d.facing(); await bring(solve, d.needs(a, keep));
       // `paid` is what I have put in so far, so EVs can be shown from here on, with a fold worth 0.
       review = { paid: (pot - (owe || 0)) / 2, stage: d.s.stage, cards: [...d.hands[d.me]], ...d.grade(a, keep, line) };
-      if (ai) review.facts = facts(d, review);
       if (stop && !review.rough && (review.clear ?? review.loss) >= line) return { review, held: true, ...view() };
     }
     if (!owed) { d.apply(a, keep); owed = { review }; }

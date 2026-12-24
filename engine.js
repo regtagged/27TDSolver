@@ -118,7 +118,6 @@ export class Solve {
     this.seed = (Math.random() * 2 ** 31) | 0;
     this.lo = 0; // cards gone, 26 to a word
     this.hi = 0;
-    this.folded = -1;
   }
 
   /** xorshift, kept here so the same seed replays the same cards. */
@@ -240,7 +239,7 @@ export class Solve {
   playOut(from, me, first, keep) {
     const s = { ...from }; const h = this.w;
     let c0 = this.classify(h, 0); let c1 = this.classify(h, 5);
-    let { stage, node, bb } = s; let forced = first; this.folded = -1; // who gave up, for explain.js
+    let { stage, node, bb } = s; let forced = first;
     for (; stage < 7; stage += 1) {
       if (stage & 1) {
         for (let seat = node ? 1 : 0; seat < 2; seat += 1) {
@@ -260,7 +259,7 @@ export class Solve {
             this.probs(s, stage, node, seat ? c1 : c0); a = this.pick(3);
           }
           const nx = r.next[node][a];
-          if (nx === -1) { this.folded = seat; const x = Solve.paid(s, stage, node); return seat === me ? -x : x; }
+          if (nx === -1) { const x = Solve.paid(s, stage, node); return seat === me ? -x : x; }
           if (nx < 0) { Solve.endRound(s, stage, -nx - 2); break; }
           node = nx;
         }

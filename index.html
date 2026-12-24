@@ -243,7 +243,7 @@ function wrongCards(r) {
   return `Right number of cards, but the wrong ones: keep ${held(r.opts[r.ref])}, not ${held(r.opts[r.chosen])}.`;
 }
 let shown = null;
-function blunder(r) { return !r.rough && r.loss >= Number($('line').value); }
+function blunder(r) { return !r.rough && (r.clear ?? r.loss) >= Number($('line').value); }
 function showReview(r) {
   shown = r; const box = $('rev'); $('revTitle').textContent = 'Your last decision';
   if (!r) { box.className = 'soft'; box.textContent = 'Make a decision to see what each option was worth.'; return; }

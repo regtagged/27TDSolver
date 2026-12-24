@@ -104,7 +104,7 @@ const api = {
       // `paid` is what I have put in so far, so EVs can be shown from here on, with a fold worth 0.
       review = { paid: (pot - (owe || 0)) / 2, stage: d.s.stage, cards: [...d.hands[d.me]], ...d.grade(a, keep, line) };
       if (ai) review.facts = facts(d, review);
-      if (stop && !review.rough && review.loss >= line) return { review, held: true, ...view() };
+      if (stop && !review.rough && (review.clear ?? review.loss) >= line) return { review, held: true, ...view() };
     }
     if (!owed) { d.apply(a, keep); owed = { review }; }
     await advance(solve); owed = null;

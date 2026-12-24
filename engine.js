@@ -285,6 +285,9 @@ const CROWD_MINE = 30000;
 // The last betting round is solved during the hand: hands a side, and how many more of the
 // opponent's learn beside them, to price the player's options against.
 const RIVER = 4000; const RIVER_CROWD = 8000;
+// The hands are sampled, so solving the same spot again moves the gap between two plays: by about
+// this share of what each side has in. A play is solved up to RETRIES times before it is called a mistake.
+const RIVER_NOISE = 0.05; const RETRIES = 4;
 // Separate groups of sampled opponents, compared to see how sure a price is.
 const GROUPS = 40;
 const bits = (cards) => { let lo = 0; let hi = 0; for (const c of cards) if (c < 26) lo |= 1 << c; else hi |= 1 << (c - 26); return [lo, hi]; };
@@ -388,7 +391,8 @@ export class Deal {
    */
   settle() {
     if (this.river || this.s.stage !== 6 || this.s.node || this.over || this.left || this.far || this.path.at(-1)?.s.stage !== 5 || this.n < 200) return;
-    const { v, me } = this; const op = 1 - me; const real = v.seed; const a = [this.spread(0, RIVER), this.spread(1, RIVER)]; v.seed = real;
+    const { v, me } = this; const op = 1 - me; const before = { h: this.h, cl: this.cl, plo: this.plo, phi: this.phi, wt: this.wt, n: this.n, s: { ...this.s }, reach: this.reach, river: null };
+    const real = v.seed; const a = [this.spread(0, RIVER), this.spread(1, RIVER)]; v.seed = real;
     if (!a[0] || !a[1]) return;
     // the crowd, thinned to equal weights
     const n = RIVER_CROWD; const pick = new Uint32Array(n); { let i = 0; let at = this.wt[0]; const u = Math.random(); for (let j = 0; j < n; j += 1) { while (i < this.n - 1 && at < (j + u) / n) { i += 1; at += this.wt[i]; } pick[j] = i; } }
@@ -401,8 +405,22 @@ export class Deal {
       s.str.set(Uint16Array.from(a[q].cl, (c) => v.strength[c])); s.str.set(Uint16Array.from(more.cl, (c) => v.strength[c]), RIVER); s.lo.set(a[q].lo); s.lo.set(more.lo, RIVER); s.hi.set(a[q].hi); s.hi.set(more.hi, RIVER); return s;
     };
     const sides = [side(0), side(1)]; const p = solveRiver({ tree: POST, c: this.s.c, sides });
-    this.river = { p, n: sides.map((s) => s.n), at: sides.map((s) => s.n - 1), wt: sides.map((s) => s.wt.slice(0, RIVER)) };
+    this.river = { p, n: sides.map((s) => s.n), at: sides.map((s) => s.n - 1), wt: sides.map((s) => s.wt.slice(0, RIVER)), before, acts: [] };
   }
+
+  /** The same last round solved again from other sampled hands, and played to the same point. */
+  again() {
+    const t = Object.assign(Object.create(Deal.prototype), this, this.river.before); t.s = { ...t.s };
+    // other opponents too, or every solve would be wrong the same way
+    const u = Object.create(Deal.prototype); u.v = this.v; [u.lo, u.hi] = this.dealt; const real = this.v.seed; this.v.seed = (Math.random() * 2 ** 32) | 0; u.crowd(); for (const step of this.past) if (u.n) u.see(step);
+    this.v.seed = real; if (u.n >= 200) Object.assign(t, { h: u.h, cl: u.cl, plo: u.plo, phi: u.phi, wt: u.wt, n: u.n });
+    t.settle(); if (!t.river) return null;
+    for (const [q, node, a] of this.river.acts) t.took(q, node, a);
+    t.s = { ...this.s }; return t.n ? t : null;
+  }
+
+  /** What each option wins against each of the crowd, in the solved last round. */
+  priced(opts) { return opts.map((o) => { const e = new Float64Array(this.n); for (let i = 0; i < this.n; i += 1) if (this.wt[i] > 0) this.ends(i, o.a, (w, x) => { e[i] += w * x; }); return e; }); }
 
   /** What seat `q`'s real hand does in the solved last round, into v.p. */
   plan(q, node) { const { p, n, at } = this.river; this.v.p.fill(0); for (let a = 0; a < 3; a += 1) this.v.p[a] = p[q][(node * 3 + a) * n[q] + at[q]]; }
@@ -412,6 +430,7 @@ export class Deal {
 
   /** Notes one action in the solved last round. */
   took(q, node, a) {
+    this.river.acts.push([q, node, a]);
     const { p, n, wt } = this.river; const f = (node * 3 + a) * n[q]; for (let i = 0; i < RIVER; i += 1) wt[q][i] *= p[q][f + i];
     if (q === this.me) return;
     let z = 0; for (let i = 0; i < this.n; i += 1) { this.wt[i] *= p[q][f + RIVER + i]; z += this.wt[i]; }
@@ -616,15 +635,25 @@ export class Deal {
       for (let g = 0; g < GROUPS; g += 1) e += (part[g * k + i] - part[g * k + j] - met[g] * by) ** 2;
       return [by, Math.sqrt(e * GROUPS / (GROUPS - 1)) / n];
     };
-    const gap = (i, j) => (known ? [told[i] - told[j], i === j ? 0 : i === chosen || j === chosen ? Math.max(0.01, se) : 0.01] : spread(i, j));
+    let gap = (i, j) => (known ? [told[i] - told[j], i === j ? 0 : i === chosen || j === chosen ? Math.max(0.01, se) : 0.01] : spread(i, j));
     if (known && !run.length) { n = 1; for (let j = 0; j < k; j += 1) if (tested(opts[j]) && (best < 0 || !tested(opts[best]) || told[j] > told[best])) best = j; sum.set(told); }
     if (this.river) {
       // Solved during the hand: every ending against every opponent sampled, so no cards are dealt out.
-      n = 1; const now = opts.map((o) => { const e = new Float64Array(this.n); for (let i = 0; i < this.n; i += 1) if (this.wt[i] > 0) this.ends(i, o.a, (w, x) => { e[i] += w * x; }); return e; });
+      n = 1; const now = this.priced(opts);
       for (let i = 0; i < this.n; i += 1) { const g = i % GROUPS; met[g] += this.wt[i]; for (let j = 0; j < k; j += 1) { const x = this.wt[i] * now[j][i]; sum[j] += x; part[g * k + j] += x; } }
       best = -1; for (let j = 0; j < k; j += 1) if (tested(opts[j]) && (best < 0 || sum[j] > sum[best])) best = j;
       if (best < 0) best = chosen;
       [loss, se] = gap(best, chosen); spent = most;
+      // One solve cannot tell a close play from a small mistake: solve again and average.
+      const worths = [Float64Array.from(sum)]; const guess = RIVER_NOISE * this.s.c;
+      gap = (i, j) => { if (i === j) return [0, 0]; const m = worths.length; const x = worths.map((w) => w[i] - w[j]); const by = x.reduce((p, q) => p + q, 0) / m; return [by, Math.sqrt((guess ** 2 + x.reduce((p, q) => p + (q - by) ** 2, 0)) / m / m)]; };
+      while (worths.length < RETRIES) {
+        [loss, se] = gap(best, chosen); if (loss < even || loss + 3 * se < line || worths.length > 2 && loss > line + 3 * se) break;
+        const t = this.again(); if (!t) break;
+        worths.push(Float64Array.from(t.priced(opts), (e) => { let x = 0; for (let i = 0; i < t.n; i += 1) x += t.wt[i] * e[i]; return x; }));
+        for (let j = 0; j < k; j += 1) { sum[j] = worths.reduce((p, w) => p + w[j], 0) / worths.length; if (tested(opts[j]) && sum[j] > sum[best]) best = j; }
+      }
+      [loss, se] = gap(best, chosen);
     }
     while (run.length && spent < most) {
       const shift = Math.random(); let i = 0;
@@ -671,7 +700,8 @@ export class Deal {
     [loss, se] = gap(ref, chosen); loss = Math.max(0, loss);
     if (opts[chosen].close || opts[chosen].unsure) loss = 0;
     const wrongCards = !!opts[chosen].own && opts[ref].a === a && loss >= min(0.02, line);
-    return { opts, chosen, best, ref, loss, se, n, wrongCards, top: opts[from].ev, rough: this.rough };
+    // `clear` is the loss it is sure of: what decides whether to stop the player
+    return { opts, chosen, best, ref, loss, clear: this.river ? Math.max(0, loss - se) : loss, se, n, wrongCards, top: opts[from].ev, rough: this.rough };
   }
 }
 

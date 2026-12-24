@@ -1,0 +1,689 @@
+/**
+ * Plays heads-up limit 2-7 triple draw against the GPU solve, and prices decisions.
+ *
+ * It runs in a browser or in node. gpu/shrink.cpp makes its data from a solve by
+ * gpu/full.cu, and trainer/pack.js zips it: play up to the first draw with what every
+ * choice there is worth on real cards, then 75 games, one for each raise line and pair
+ * of first draws. Only the game being played has to be loaded.
+ *
+ * A price is what an action wins on average against the hands the opponent would
+ * really hold here. Those are tracked as a weighted crowd of sampled hands,
+ * reweighted by every action and draw the opponent makes.
+ *
+ * Seat 0 is the big blind, seat 1 the button. The layout is shrink.cpp's.
+ */
+import { solveRiver } from './river.js';
+
+const NO = -99;
+const PRE = {
+  who: [1, 0, 0, 1, 0, 1, 0, 1],
+  next: [[-1, 1, 2], [NO, -2, 5], [-1, -3, 3], [-1, -4, 4], [-1, -5, NO], [-1, -6, 6], [-1, -7, 7], [-1, -8, NO]],
+  foldPay: [0.5, 1, 1, 2, 3, 1, 2, 3],
+  linePay: [1, 2, 3, 4, 2, 3, 4],
+  level: [1, 1, 2, 3, 4, 2, 3, 4],
+};
+const POST = {
+  who: [0, 1, 1, 0, 1, 0, 0, 1, 0, 1],
+  next: [[NO, 1, 2], [NO, -2, 6], [-1, -3, 3], [-1, -4, 4], [-1, -5, 5], [-1, -6, NO], [-1, -7, 7], [-1, -8, 8], [-1, -9, 9], [-1, -10, NO]],
+  foldPay: [0, 0, 0, 1, 2, 3, 0, 1, 2, 3],
+  linePay: [0, 1, 2, 3, 4, 1, 2, 3, 4],
+  level: [0, 0, 1, 2, 3, 4, 1, 2, 3, 4],
+  aggr: [0, 1, 2, 1, 2, 2, 1, 2, 1],
+};
+// Where each betting decision's rows start in a table, and its choices. The last is not stored.
+const ROW = [0, 1, 2, 4, 6, 8, 9, 11, 13, 15];
+const ACTS = POST.next.map((x) => [0, 1, 2].filter((a) => x[a] !== NO));
+const I4 = 144; const I5 = 1296; const I6 = 11664; const HEAD = 2 * (I4 + I5 + I6) + 12;
+
+const CHOOSE = Array.from({ length: 20 }, () => new Int32Array(6));
+for (let n = 0; n < 20; n += 1) {
+  for (let k = 0; k < 6; k += 1) CHOOSE[n][k] = k === 0 ? 1 : n === 0 ? 0 : CHOOSE[n - 1][k - 1] + CHOOSE[n - 1][k];
+}
+const IDX = new Int32Array(65);
+for (let r = 0; r < 13; r += 1) for (let i = 0; i < 5; i += 1) IDX[r * 5 + i] = CHOOSE[r + i][i + 1];
+
+export const actionsAt = (stage) => (stage & 1 ? 6 : 3);
+const roundAt = (stage) => (stage ? POST : PRE);
+const min = (a, b) => (a < b ? a : b);
+
+/**
+ * A game as it is kept in memory. Unzipped it is some 120 MB, mostly rows that repeat, so it
+ * is cut into 64-byte blocks and each different one is kept once. Takes the bytes in pieces.
+ */
+export class Folded {
+  constructor(size) {
+    this.size = size; this.at = new Uint32Array(Math.ceil(size / 64)); this.n = 0; this.kept = 0; this.fill = 0;
+    this.words = new Uint32Array(16 << 14); this.table = new Int32Array(1 << 16).fill(-1);
+    this.wait = new Uint8Array(1 << 16); this.wait32 = new Uint32Array(this.wait.buffer);
+  }
+
+  add(bytes) {
+    if (this.n * 64 + this.fill + bytes.length > this.size) throw new Error('part of the solve is damaged');
+    for (let i = 0; i < bytes.length;) {
+      const k = min(bytes.length - i, this.wait.length - this.fill); this.wait.set(bytes.subarray(i, i + k), this.fill); this.fill += k; i += k;
+      if (this.fill === this.wait.length) this.flush();
+    }
+  }
+
+  static hash(x, i) { let h = 0; for (let j = i; j < i + 16; j += 1) { h = Math.imul(h ^ x[j], 0x9e3779b1); h ^= h >>> 15; } return h; }
+
+  flush() {
+    const x = this.wait32; const blocks = Math.ceil(this.fill / 64); this.wait.fill(0, this.fill, blocks * 64); this.fill = 0;
+    for (let b = 0; b < blocks; b += 1) {
+      if (this.kept * 2 >= this.table.length) {
+        this.table = new Int32Array(this.table.length * 2).fill(-1); const mask = this.table.length - 1;
+        for (let k = 0; k < this.kept; k += 1) { let s = Folded.hash(this.words, k * 16) & mask; while (this.table[s] >= 0) s = (s + 1) & mask; this.table[s] = k; }
+      }
+      const mask = this.table.length - 1; let s = Folded.hash(x, b * 16) & mask; let k;
+      for (; (k = this.table[s]) >= 0; s = (s + 1) & mask) { let j = 0; while (j < 16 && this.words[k * 16 + j] === x[b * 16 + j]) j += 1; if (j === 16) break; }
+      if (k < 0) {
+        k = this.kept; this.kept += 1; this.table[s] = k;
+        if (this.kept * 16 > this.words.length) { const more = new Uint32Array(this.words.length * 2); more.set(this.words); this.words = more; }
+        this.words.set(x.subarray(b * 16, b * 16 + 16), k * 16);
+      }
+      this.at[this.n] = k; this.n += 1;
+    }
+  }
+
+  done() {
+    const short = this.n * 64 + this.fill !== this.size; this.flush(); if (short) throw new Error('part of the solve is damaged');
+    this.x = new Uint8Array(this.words.buffer.slice(0, this.kept * 64)); this.words = null; this.table = null; this.wait = null; this.wait32 = null; return this;
+  }
+
+  slice(from, to) { const o = new Uint8Array(to - from); for (let i = from; i < to; i += 1) o[i - from] = this.x[this.at[i >> 6] * 64 + (i & 63)]; return o; }
+}
+
+export class Solve {
+  /** `abs` is gpu/abs.bin, `early` play up to the first draw. `fetch` may load a game on the spot. */
+  constructor(abs, early, fetch = null) {
+    const u16 = (from, n) => new Uint16Array(abs.buffer.slice(abs.byteOffset + from, abs.byteOffset + from + 2 * n));
+    const [NC, B3, B4, B6] = new Uint32Array(abs.buffer.slice(abs.byteOffset, abs.byteOffset + 16));
+    Object.assign(this, { NC, B3, B4, B6 });
+    let at = 16;
+    const take = (n) => { const t = u16(at, n); at += 2 * n; return t; };
+    this.cid = take(12376);
+    this.strength = take(NC);
+    at += 6 * NC;
+    this.keep = abs.slice(at, at + 18 * NC);
+    // Tables run from the strongest hand to the weakest.
+    this.rank = new Uint16Array(NC); [...this.strength.keys()].sort((a, b) => this.strength[a] - this.strength[b]).forEach((c, i) => { this.rank[c] = i; });
+    const e = early.slice(); const [nc, fb] = new Uint32Array(e.buffer, 0, 2);
+    if (nc !== NC || e.length !== 8 + 2 * NC + 132 * NC * 3) throw new Error('the solve does not match abs.bin');
+    this.group = new Uint16Array(e.buffer, 8, NC); this.early = e.subarray(8 + 2 * NC, 8 + 134 * NC); this.worth = new Int16Array(e.buffer, 8 + 134 * NC, 132 * NC);
+    this.wide = (NC + 1) >> 1; this.thin = (fb + 1) >> 1; this.fetch = fetch; this.games = new Map();
+    this.p = new Float64Array(6);
+    this.w = new Uint8Array(10);
+    this.seed = (Math.random() * 2 ** 31) | 0;
+    this.lo = 0; // cards gone, 26 to a word
+    this.hi = 0;
+    this.folded = -1;
+  }
+
+  /** xorshift, kept here so the same seed replays the same cards. */
+  rnd() {
+    let x = this.seed | 0 || 1;
+    x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
+    this.seed = x;
+    return (x >>> 0) / 4294967296;
+  }
+
+  /** Sorts five cards in place and returns their class. */
+  classify(h, o) {
+    for (let i = 1; i < 5; i += 1) {
+      const x = h[o + i]; let j = i;
+      for (; j && h[o + j - 1] > x; j -= 1) h[o + j] = h[o + j - 1];
+      h[o + j] = x;
+    }
+    let at = 0; let flush = true; const suit = h[o] & 3;
+    for (let i = 0; i < 5; i += 1) { const c = h[o + i]; at += IDX[(c >> 2) * 5 + i]; if ((c & 3) !== suit) flush = false; }
+    return this.cid[flush ? at + 6188 : at];
+  }
+
+  /** Which game play is in once the first draw is made, and whether it is here. */
+  static game(s) { return s.pre * 25 + s.d1; }
+
+  addGame(g, raw) {
+    let f = raw; if (!(raw instanceof Folded)) { f = new Folded(raw.length); f.add(raw); f.done(); }
+    const head = f.slice(0, HEAD); const n = new Uint32Array(head.buffer, HEAD - 12, 3); const { wide, thin } = this;
+    const at = [0, 0, HEAD]; at[3] = at[2] + 16 * wide; at[4] = at[3] + 9 * 25 * wide; at[5] = at[4] + n[0] * 16 * wide; at[6] = at[5] + n[1] * 20 * wide;
+    if (at[6] + n[2] * 16 * thin !== f.size) throw new Error('part of the solve is damaged');
+    const t = { x: f.x, to: f.at, at, ix: new Uint16Array(head.buffer, 0, I4 + I5 + I6) }; this.games.set(g, t); return t;
+  }
+
+  /** The table for a history, or the most alike one kept: then the top bit is set. */
+  static place(t, s, stage) {
+    if (stage < 4) return stage === 3 ? s.r1 : 0;
+    let i = s.r1 * 16 + s.d2; if (stage > 4) i = i * 9 + s.r2; if (stage > 5) i = i * 9 + s.d3;
+    return t.ix[i + (stage > 4 ? I4 : 0) + (stage > 5 ? I5 : 0)];
+  }
+
+  /** True where this history was left out of the download. */
+  missing(s) { const t = s.stage > 3 && s.stage < 7 && this.games.get(Solve.game(s)); return !!t && Solve.place(t, s, s.stage) > 0x7fff; }
+
+  /** Row of `early` and `worth` for the first choice of a decision up to the first draw. */
+  static first(s, stage, node) { return stage ? 24 + (s.pre * 6 + (node ? 1 + min(node - 1, 4) : 0)) * 6 : node * 3; }
+
+  legal(stage, node) {
+    if (stage & 1) return 63;
+    if (stage === 0 && node === 0) return 5;
+    const x = roundAt(stage).next[node];
+    return (x[0] !== NO ? 1 : 0) | 2 | (x[2] !== NO ? 4 : 0);
+  }
+
+  /** Fills this.p with how often this hand takes each action. */
+  probs(s, stage, node, cls) {
+    const { p } = this; const n = actionsAt(stage);
+    if (stage < 2) {
+      const at = Solve.first(s, stage, node) * this.NC + this.rank[cls]; const m = this.legal(stage, node); let z = 0; let k = 0;
+      for (let a = 0; a < n; a += 1) { p[a] = m >> a & 1 ? this.early[at + a * this.NC] : 0; z += p[a]; k += m >> a & 1; }
+      for (let a = 0; a < n; a += 1) p[a] = z ? p[a] / z : m >> a & 1 ? 1 / k : 0;
+      return;
+    }
+    const g = s.pre * 25 + s.d1; let t = this.games.get(g);
+    if (!t) { if (!this.fetch) throw new Error('this part of the solve is not loaded'); t = this.addGame(g, this.fetch(g)); }
+    const h = stage === 6 ? this.group[cls] : this.rank[cls]; const row = stage === 6 ? this.thin : this.wide; const i = Solve.place(t, s, stage) & 0x7fff; const shift = (h & 1) << 2; let left = 15;
+    if (stage & 1) {
+      const nd = node ? 1 + min(node - 1, stage === 3 ? 3 : 2) : 0; let at = t.at[stage] + (i * (stage === 3 ? 25 : 20) + nd * 5) * row + (h >> 1);
+      for (let a = 0; a < 5; a += 1) { const q = t.x[t.to[at >> 6] * 64 + (at & 63)] >> shift & 15; p[a] = q / 15; left -= q; at += row; }
+      p[5] = left / 15; return;
+    }
+    const acts = ACTS[node]; const last = acts.length - 1; let at = t.at[stage] + (i * 16 + ROW[node]) * row + (h >> 1); p[0] = 0; p[2] = 0;
+    for (let j = 0; j < last; j += 1) { const q = t.x[t.to[at >> 6] * 64 + (at & 63)] >> shift & 15; p[acts[j]] = q / 15; left -= q; at += row; }
+    p[acts[last]] = left / 15;
+  }
+
+  pick(n) {
+    let u = this.rnd(); let last = 0;
+    for (let a = 0; a < n; a += 1) if (this.p[a] > 0) { last = a; u -= this.p[a]; if (u < 0) return a; }
+    return last;
+  }
+
+  card() {
+    for (;;) {
+      const c = (this.rnd() * 52) | 0;
+      if (c < 26) { if (!(this.lo >> c & 1)) { this.lo |= 1 << c; return c; } } else if (!(this.hi >> (c - 26) & 1)) { this.hi |= 1 << (c - 26); return c; }
+    }
+  }
+
+  /** Replaces what `keep` does not hold on to; returns the new class. */
+  redraw(h, o, keep) {
+    for (let i = 0; i < 5; i += 1) if (!(keep >> i & 1)) h[o + i] = this.card();
+    return this.classify(h, o);
+  }
+
+  keepFor(stage, cls, k) { return this.keep[((stage >> 1) * this.NC + cls) * 6 + k]; }
+
+  static endRound(s, stage, line) {
+    const r = roundAt(stage);
+    s.c += r.linePay[line] * (stage >= 4 ? 2 : 1);
+    if (stage === 0) s.pre = line - 1;
+    else if (stage === 2) s.r1 = line;
+    else if (stage === 4) s.r2 = line;
+  }
+
+  static setDraws(s, d, bb, btn) {
+    if (d === 0) s.d1 = min(bb, 4) * 5 + min(btn, 4);
+    else if (d === 1) s.d2 = min(bb, 3) * 4 + min(btn, 3);
+    else s.d3 = min(bb, 2) * 3 + min(btn, 2);
+  }
+
+  static paid(s, stage, node) { return s.c + roundAt(stage).foldPay[node] * (stage >= 4 ? 2 : 1); }
+
+  /**
+   * Plays on from a decision, with this.w holding both hands (big blind first) and
+   * lo/hi the cards gone. `first` is the action taken now, or -1 for none, and
+   * `keep` what it holds on to if it is a draw. Returns what seat `me` wins over
+   * the whole hand.
+   */
+  playOut(from, me, first, keep) {
+    const s = { ...from }; const h = this.w;
+    let c0 = this.classify(h, 0); let c1 = this.classify(h, 5);
+    let { stage, node, bb } = s; let forced = first; this.folded = -1; // who gave up, for explain.js
+    for (; stage < 7; stage += 1) {
+      if (stage & 1) {
+        for (let seat = node ? 1 : 0; seat < 2; seat += 1) {
+          const cls = seat ? c1 : c0; let k; let m;
+          if (forced >= 0) { k = forced; m = keep; forced = -1; } else {
+            this.probs(s, stage, seat ? 1 + bb : 0, cls);
+            k = this.pick(6); m = this.keepFor(stage, cls, k);
+          }
+          const now = k ? this.redraw(h, seat * 5, m) : cls;
+          if (seat) { c1 = now; Solve.setDraws(s, stage >> 1, bb, k); } else { c0 = now; bb = k; }
+        }
+      } else {
+        const r = roundAt(stage);
+        for (;;) {
+          const seat = r.who[node]; let a;
+          if (forced >= 0) { a = forced; forced = -1; } else {
+            this.probs(s, stage, node, seat ? c1 : c0); a = this.pick(3);
+          }
+          const nx = r.next[node][a];
+          if (nx === -1) { this.folded = seat; const x = Solve.paid(s, stage, node); return seat === me ? -x : x; }
+          if (nx < 0) { Solve.endRound(s, stage, -nx - 2); break; }
+          node = nx;
+        }
+      }
+      node = 0;
+    }
+    const a = this.strength[me ? c1 : c0]; const b = this.strength[me ? c0 : c1];
+    return a < b ? s.c : a > b ? -s.c : 0;
+  }
+}
+
+const start = () => ({ stage: 0, node: 0, pre: 0, r1: 0, d1: 0, d2: 0, d3: 0, r2: 0, c: 0, bb: 0 });
+const CROWD = 150000;
+// Options this close in EV (big blinds), or closer than the estimate can tell apart, count as
+// equal. Only those are ever mixed; the stored strategy says how much.
+const CLOSE = 0.05;
+// A play made with less than this share of a player's whole range is one the solve has
+// hardly met. Its answers to it are untrained, so the play looks far better than it is.
+const RARE = 0.01;
+// Lines met less often than this are thinly trained too. Over 2,030 decisions the solve's own
+// plays gave up 0.01 bb each in lines above one hand in 1,000, and 0.1 to 0.3 below this.
+const THIN_LINE = 1e-4;
+const CROWD_MINE = 30000;
+// The last betting round is solved during the hand: hands a side, and how many more of the
+// opponent's learn beside them, to price the player's options against.
+const RIVER = 4000; const RIVER_CROWD = 8000;
+// Separate groups of sampled opponents, compared to see how sure a price is.
+const GROUPS = 40;
+const bits = (cards) => { let lo = 0; let hi = 0; for (const c of cards) if (c < 26) lo |= 1 << c; else hi |= 1 << (c - 26); return [lo, hi]; };
+
+const v0 = (solve) => { solve.lo = 0; solve.hi = 0; };
+
+export class Deal {
+  /** `cards` fixes the player's hand, for tests and for replaying a spot. */
+  constructor(solve, me, cards = null) {
+    this.v = solve; this.me = me; this.s = start(); this.log = []; this.over = null;
+    solve.lo = 0; solve.hi = 0;
+    if (cards) [solve.lo, solve.hi] = bits(cards);
+    const deal = () => { const h = new Uint8Array(5); for (let i = 0; i < 5; i += 1) h[i] = solve.card(); return h; };
+    const mine = cards ? Uint8Array.from(cards) : deal();
+    [this.lo, this.hi] = bits(mine); // cards the player has seen
+    this.hands = [];
+    this.hands[me] = mine; this.hands[1 - me] = deal();
+    this.goneLo = solve.lo; this.goneHi = solve.hi; // cards really gone
+    this.cls = [0, 1].map((p) => solve.classify(this.hands[p], 0));
+    this.dealt = [this.lo, this.hi]; this.past = []; this.path = []; this.river = null; this.decks = 1; // to sample more opponents later
+    this.crowd();
+    // What the player could hold as far as the opponent knows, playing the solve.
+    const n = CROWD_MINE; this.range = { h: new Uint8Array(n * 5), cl: new Uint16Array(n), lo: new Int32Array(n), hi: new Int32Array(n), wt: new Float64Array(n).fill(1 / n) };
+    for (let i = 0; i < n; i += 1) {
+      v0(solve); for (let j = 0; j < 5; j += 1) this.range.h[i * 5 + j] = solve.card();
+      this.range.cl[i] = solve.classify(this.range.h, i * 5); this.range.lo[i] = solve.lo; this.range.hi[i] = solve.hi;
+    }
+    this.left = false; // true once the player has made a play the solve hardly ever makes
+    this.far = false; // true where the solve was trimmed and a similar history stands in
+    this.reach = 1; // how often both sides' choices so far lead here
+  }
+
+  /** Prices here come from play that is too little trained to grade against. */
+  get rough() { return this.left || this.far || this.reach < THIN_LINE; }
+
+  /** The game that has to be loaded before play can go on, or null. */
+  get wants() { const { s, v } = this; const g = Solve.game(s); return !this.over && s.stage > 1 && s.stage < 7 && !v.fetch && !v.games.has(g) ? g : null; }
+
+  /** Every game needed to price a play before play is in one: only for odd discards at the first draw. */
+  needs(a, keep) {
+    const { s, v } = this; if (s.stage !== 1 || v.fetch || !this.odd(a, keep)) return [];
+    const k = min(a, 4); return (this.me ? [s.pre * 25 + min(s.bb, 4) * 5 + k] : [0, 1, 2, 3, 4].map((x) => s.pre * 25 + k * 5 + x));
+  }
+
+  /** Whether the player throws other cards than the solve would when drawing `a`. */
+  odd(a, keep) {
+    const { stage } = this.s; if (!(stage & 1)) return false;
+    const mine = [...this.hands[this.me]]; const ranks = (m) => mine.filter((c, i) => m >> i & 1).map((c) => c >> 2).join();
+    return ranks(this.v.keepFor(stage, this.cls[this.me], a)) !== ranks(keep);
+  }
+
+  /** How often the player's seat takes each action here, over every hand it could hold. */
+  shares() {
+    if (this.river) return this.often(this.me, this.s.node);
+    const { v, range } = this; const { stage, node } = this.s; const n = actionsAt(stage); const out = new Float64Array(6);
+    for (let i = 0; i < range.cl.length; i += 1) if (range.wt[i] > 0) { v.probs(this.s, stage, node, range.cl[i]); for (let a = 0; a < n; a += 1) out[a] += range.wt[i] * v.p[a]; }
+    return out;
+  }
+
+  /** Narrows that range by the action just chosen. */
+  follow(a) {
+    const { v, range } = this; const { stage, node } = this.s; let z = 0;
+    if (this.left) return;
+    if (this.river) { const x = this.often(this.me, node)[a]; this.reach *= x; if (x < RARE) this.left = true; return; }
+    const w = range.wt.map((x, i) => { if (!(x > 0)) return 0; v.probs(this.s, stage, node, range.cl[i]); const y = x * v.p[a]; z += y; return y; });
+    this.reach *= z;
+    if (z < RARE) { this.left = true; return; }
+    for (let i = 0; i < w.length; i += 1) {
+      range.wt[i] = w[i] / z;
+      if (stage & 1 && a && w[i] > 0) {
+        v.lo = range.lo[i]; v.hi = range.hi[i];
+        range.cl[i] = v.redraw(range.h, i * 5, v.keepFor(stage, range.cl[i], a)); range.lo[i] = v.lo; range.hi[i] = v.hi;
+      }
+    }
+  }
+
+  /**
+   * `want` hands `seat` could hold going by what both players have seen, with every card held: what
+   * the other side is up against. Null where the hand was not played from the start, or is too rare.
+   */
+  spread(seat, want) {
+    const got = []; let mass = 0; let held = 0; const all = new Float64Array(6).fill(1);
+    for (let k = 0; k < 6 && held < want * 2; k += 1) {
+      const t = Object.create(Deal.prototype); t.v = this.v; t.lo = 0; t.hi = 0; t.crowd(50000);
+      for (const e of this.path) if (e.seat === seat && t.n) t.see({ s: e.s, a: e.a, often: e.often ?? all, usual: e.usual ?? 0 });
+      if (!t.n) continue;
+      let q = 0; for (let i = 0; i < t.n; i += 1) q += t.wt[i] ** 2; held += 1 / q; mass += t.mass; got.push(t);
+    }
+    if (held < 400) return null;
+    const o = { cl: new Uint16Array(want), lo: new Int32Array(want), hi: new Int32Array(want) }; let j = 0; let at = 0; const step = mass / want; let u = Math.random() * step;
+    for (const t of got) for (let i = 0; i < t.n; i += 1) { at += t.wt[i] * t.mass; for (; j < want && u < at; j += 1, u += step) { o.cl[j] = t.cl[i]; o.lo[j] = t.plo[i]; o.hi[j] = t.phi[i]; } }
+    for (; j < want; j += 1) { o.cl[j] = o.cl[j - 1]; o.lo[j] = o.lo[j - 1]; o.hi[j] = o.hi[j - 1]; }
+    return o;
+  }
+
+  /**
+   * Solves the last betting round from the hands both sides could hold, discards included, once it
+   * is reached. The two real hands learn beside those, and so do opponents who share no card with
+   * the player, which grade() then prices the options against. The opponent's play never draws on
+   * the player's cards: the hands it learns against are what it could know of.
+   */
+  settle() {
+    if (this.river || this.s.stage !== 6 || this.s.node || this.over || this.left || this.far || this.path.at(-1)?.s.stage !== 5 || this.n < 200) return;
+    const { v, me } = this; const op = 1 - me; const real = v.seed; const a = [this.spread(0, RIVER), this.spread(1, RIVER)]; v.seed = real;
+    if (!a[0] || !a[1]) return;
+    // the crowd, thinned to equal weights
+    const n = RIVER_CROWD; const pick = new Uint32Array(n); { let i = 0; let at = this.wt[0]; const u = Math.random(); for (let j = 0; j < n; j += 1) { while (i < this.n - 1 && at < (j + u) / n) { i += 1; at += this.wt[i]; } pick[j] = i; } }
+    const h = new Uint8Array(n * 5); pick.forEach((i, j) => h.set(this.h.subarray(i * 5, i * 5 + 5), j * 5));
+    Object.assign(this, { h, cl: this.cl.constructor.from(pick, (i) => this.cl[i]), plo: Int32Array.from(pick, (i) => this.plo[i]), phi: Int32Array.from(pick, (i) => this.phi[i]), wt: new Float64Array(n).fill(1 / n), n });
+    const mine = [this.lo, this.hi]; const his = [this.goneLo & ~this.lo, this.goneHi & ~this.hi];
+    const side = (q) => {
+      const more = q === me ? { cl: [this.cls[me]], lo: [mine[0]], hi: [mine[1]] } : { cl: [...this.cl, this.cls[op]], lo: [...this.plo, his[0]], hi: [...this.phi, his[1]] };
+      const all = RIVER + more.cl.length; const s = { n: all, live: RIVER, str: new Uint16Array(all), lo: new Int32Array(all), hi: new Int32Array(all), wt: new Float64Array(all).fill(1 / RIVER) };
+      s.str.set(Uint16Array.from(a[q].cl, (c) => v.strength[c])); s.str.set(Uint16Array.from(more.cl, (c) => v.strength[c]), RIVER); s.lo.set(a[q].lo); s.lo.set(more.lo, RIVER); s.hi.set(a[q].hi); s.hi.set(more.hi, RIVER); return s;
+    };
+    const sides = [side(0), side(1)]; const p = solveRiver({ tree: POST, c: this.s.c, sides });
+    this.river = { p, n: sides.map((s) => s.n), at: sides.map((s) => s.n - 1), wt: sides.map((s) => s.wt.slice(0, RIVER)) };
+  }
+
+  /** What seat `q`'s real hand does in the solved last round, into v.p. */
+  plan(q, node) { const { p, n, at } = this.river; this.v.p.fill(0); for (let a = 0; a < 3; a += 1) this.v.p[a] = p[q][(node * 3 + a) * n[q] + at[q]]; }
+
+  /** How often seat `q` takes each action here in the solved last round, over all it could hold. */
+  often(q, node) { const { p, n, wt } = this.river; const o = new Float64Array(6); let z = 0; for (let i = 0; i < RIVER; i += 1) z += wt[q][i]; if (z > 0) for (let a = 0; a < 3; a += 1) { const f = (node * 3 + a) * n[q]; for (let i = 0; i < RIVER; i += 1) o[a] += wt[q][i] * p[q][f + i]; o[a] /= z; } return o; }
+
+  /** Notes one action in the solved last round. */
+  took(q, node, a) {
+    const { p, n, wt } = this.river; const f = (node * 3 + a) * n[q]; for (let i = 0; i < RIVER; i += 1) wt[q][i] *= p[q][f + i];
+    if (q === this.me) return;
+    let z = 0; for (let i = 0; i < this.n; i += 1) { this.wt[i] *= p[q][f + RIVER + i]; z += this.wt[i]; }
+    if (z > 0) for (let i = 0; i < this.n; i += 1) this.wt[i] /= z; else this.n = 0;
+  }
+
+  /**
+   * How the last round ends if the player takes `first` now and then plays the solved round, against
+   * hand i of the crowd. Calls end(chance, what the player wins, who folded or -1).
+   */
+  ends(i, first, end) {
+    const { v, me, river } = this; const { p, n, at } = river; const st = v.strength[this.cls[me]]; const o = v.strength[this.cl[i]]; const sign = Math.sign(o - st);
+    const walk = (node, r, forced) => {
+      const q = POST.who[node]; const j = q === me ? at[me] : RIVER + i;
+      for (let a = 0; a < 3; a += 1) {
+        const x = POST.next[node][a]; if (x === NO) continue; const w = forced >= 0 ? Number(a === forced) * r : r * p[q][(node * 3 + a) * n[q] + j]; if (!(w > 0)) continue;
+        if (x >= 0) walk(x, w, -1); else if (x === -1) { const c = Solve.paid(this.s, 6, node); end(w, q === me ? -c : c, q); } else end(w, sign * (this.s.c + 2 * POST.linePay[-x - 2]), -1);
+      }
+    };
+    walk(this.s.node, 1, first);
+  }
+
+  /** Hands the opponent could have been dealt, sampled. */
+  crowd(size = CROWD) {
+    const { v } = this;
+    this.mass = 1; // what share of the hands sampled would have come this far
+    this.n = size; this.h = new Uint8Array(size * 5); this.cl = new Uint16Array(size);
+    this.plo = new Int32Array(size); this.phi = new Int32Array(size); this.wt = new Float64Array(size).fill(1 / size);
+    for (let i = 0; i < size; i += 1) {
+      v.lo = this.lo; v.hi = this.hi;
+      for (let j = 0; j < 5; j += 1) this.h[i * 5 + j] = v.card();
+      this.cl[i] = v.classify(this.h, i * 5);
+      this.plo[i] = v.lo & ~this.lo; this.phi[i] = v.hi & ~this.hi;
+    }
+  }
+
+  /** Reweights the crowd and drops the hands that are now impossible. */
+  sift(weigh) {
+    let k = 0; let z = 0;
+    for (let i = 0; i < this.n; i += 1) {
+      const w = this.wt[i] * weigh(i);
+      if (!(w > 0)) continue;
+      if (k !== i) {
+        this.h.copyWithin(k * 5, i * 5, i * 5 + 5);
+        this.cl[k] = this.cl[i]; this.plo[k] = this.plo[i]; this.phi[k] = this.phi[i];
+      }
+      this.wt[k] = w; z += w; k += 1;
+    }
+    this.n = k; this.mass *= z;
+    for (let i = 0; i < k; i += 1) this.wt[i] /= z;
+  }
+
+  /** Fills v.p with what the opponent does at `step` with this hand, leaving out what it hardly ever does. */
+  choose(step, cls) {
+    const { v } = this; const { s, often, usual } = step; const n = actionsAt(s.stage);
+    if (this.river) this.plan(1 - this.me, s.node); else v.probs(s, s.stage, s.node, cls);
+    let z = 0;
+    for (let x = 0; x < n; x += 1) { if (often[x] < RARE) v.p[x] = 0; z += v.p[x]; }
+    for (let x = 0; x < n; x += 1) v.p[x] = z > 0 ? v.p[x] / z : Number(x === usual);
+  }
+
+  /** Narrows the crowd by one thing seen: a choice of the opponent's, or cards the player drew. */
+  see(step) {
+    const { v } = this;
+    if (!step.s) { this.lo |= step.lo; this.hi |= step.hi; this.sift((i) => (this.plo[i] & step.lo || this.phi[i] & step.hi ? 0 : 1)); return; }
+    const { a } = step; const { stage } = step.s;
+    this.sift((i) => { this.choose(step, this.cl[i]); return v.p[a]; });
+    if (!(stage & 1) || !a) return;
+    for (let i = 0; i < this.n; i += 1) {
+      v.lo = this.lo | this.plo[i]; v.hi = this.hi | this.phi[i];
+      this.cl[i] = v.redraw(this.h, i * 5, v.keepFor(stage, this.cl[i], a));
+      this.plo[i] = v.lo & ~this.lo; this.phi[i] = v.hi & ~this.hi;
+    }
+  }
+
+  /** Samples `k` more crowds, takes them through the hand so far, and adds them to this one. */
+  more(k) {
+    const all = [{ ...this }];
+    for (let j = 0; j < k; j += 1) {
+      const t = Object.create(Deal.prototype); t.v = this.v; [t.lo, t.hi] = this.dealt; t.crowd();
+      for (const step of this.past) if (t.n) t.see(step);
+      if (t.n) all.push(t);
+    }
+    this.decks += k; this.mass = all.reduce((x, t) => x + t.mass, 0); this.n = all.reduce((x, t) => x + t.n, 0);
+    for (const [name, each] of [['h', 5], ['cl', 1], ['plo', 1], ['phi', 1], ['wt', 1]]) {
+      const to = new this[name].constructor(this.n * each); let at = 0;
+      for (const t of all) { const from = t[name].subarray(0, t.n * each); to.set(name === 'wt' ? from.map((x) => x * t.mass / this.mass) : from, at); at += from.length; }
+      this[name] = to;
+    }
+  }
+
+  get seat() { const { stage, node } = this.s; return stage & 1 ? (node ? 1 : 0) : roundAt(stage).who[node]; }
+
+  /** The opponent acts until it is the player's turn, the hand is over, or `wants` is not null. */
+  advance() {
+    const { v } = this; const op = 1 - this.me;
+    while (!this.over && this.wants === null && this.seat === op) {
+      this.settle(); const { stage, node } = this.s;
+      // Lines it hardly ever takes are poorly learned, and no use to practise against, so
+      // it leaves them out and the hand plays its next choice.
+      const n = actionsAt(stage); const often = this.river ? this.often(op, node) : new Float64Array(6);
+      if (!this.river) for (let i = 0; i < this.n; i += 1) { v.probs(this.s, stage, node, this.cl[i]); for (let x = 0; x < n; x += 1) often[x] += this.wt[i] * v.p[x]; }
+      let usual = 0; for (let x = 1; x < n; x += 1) if (often[x] > often[usual]) usual = x;
+      const step = { s: { ...this.s }, often, usual }; this.choose(step, this.cls[op]);
+      step.a = v.pick(n); const { a } = step; this.reach *= often[a];
+      if (!this.river) { this.see(step); this.past.push(step); }
+      this.apply(a, stage & 1 ? v.keepFor(stage, this.cls[op], a) : 0);
+    }
+    return this;
+  }
+
+  /** Moves the hand on by one action, whoever's it is. */
+  apply(a, keep) {
+    this.far ||= this.v.missing(this.s);
+    const { v, s, seat } = this;
+    if (seat === this.me) this.follow(a);
+    if (this.river) this.took(seat, s.node, a);
+    else { const e = seat === this.me ? null : this.past.at(-1); this.path.push({ s: { ...s }, seat, a, ...(e?.often ? { often: e.often, usual: e.usual } : {}) }); }
+    if (s.stage & 1) {
+      const before = [...this.hands[seat]];
+      if (a) {
+        v.lo = this.goneLo; v.hi = this.goneHi;
+        this.cls[seat] = v.redraw(this.hands[seat], 0, keep);
+        this.goneLo = v.lo; this.goneHi = v.hi;
+      }
+      const got = [...this.hands[seat]].filter((c) => !before.includes(c));
+      if (seat === this.me && a) {
+        const [lo, hi] = bits(got); const step = { lo, hi };
+        this.see(step); this.past.push(step);
+      }
+      this.log.push({ stage: s.stage, seat, draw: a, thrown: before.filter((c, i) => !(keep >> i & 1)), got });
+      if (seat === 0) { s.bb = a; s.node = 1 + a; } else { Solve.setDraws(s, s.stage >> 1, s.bb, a); s.stage += 1; s.node = 0; s.bb = 0; }
+      return;
+    }
+    const { owe, level } = this.facing();
+    this.log.push({ stage: s.stage, seat, label: a === 0 ? 'folds' : a === 1 ? (owe ? 'calls' : 'checks') : level ? 'raises' : 'bets' });
+    const nx = roundAt(s.stage).next[s.node][a];
+    if (nx === -1) { const x = Solve.paid(s, s.stage, s.node); this.over = { how: 'fold', by: seat, won: seat === this.me ? -x : x }; return; }
+    if (nx >= 0) { s.node = nx; return; }
+    Solve.endRound(s, s.stage, -nx - 2);
+    s.stage += 1; s.node = 0;
+    if (s.stage === 7) {
+      const [m, o] = [this.me, 1 - this.me].map((q) => v.strength[this.cls[q]]);
+      this.over = { how: 'showdown', won: m < o ? s.c : m > o ? -s.c : 0 };
+    }
+  }
+
+  /** The bet level, what the seat to act owes, and what is in the middle. */
+  facing() {
+    const { stage, node, c } = this.s;
+    if (stage & 1 || stage > 6) return { level: 0, owe: 0, pot: 2 * c };
+    const level = roundAt(stage).level[node]; const put = level * (stage >= 4 ? 2 : 1); const paid = Solve.paid(this.s, stage, node) - c;
+    return { level, owe: put - paid, pot: 2 * c + put + paid };
+  }
+
+  /** What the player may do now, with how often the solve does it. */
+  options() {
+    const { v } = this; const { stage, node } = this.s; const cls = this.cls[this.me];
+    this.settle(); if (this.river) this.plan(this.me, node); else v.probs(this.s, stage, node, cls);
+    const f = [...v.p];
+    const m = v.legal(stage, node); const { owe, level } = this.facing(); const out = [];
+    for (let a = 0; a < actionsAt(stage); a += 1) {
+      if (!(m >> a & 1)) continue;
+      const label = stage & 1 ? (a ? `Draw ${a}` : 'Stand pat') : a === 0 ? 'Fold' : a === 1 ? (owe ? 'Call' : 'Check') : level ? 'Raise' : 'Bet';
+      out.push({ a, label, freq: f[a], keep: stage & 1 ? v.keepFor(stage, cls, a) : 0 });
+    }
+    return out;
+  }
+
+  /**
+   * Prices every option, and the player's own discards if they differ from the
+   * solver's. Each option meets the same opponents and the same luck, so the
+   * differences are far steadier than the values. Stops once `loss` is clear of
+   * `line`, or as steady as it needs to be. The opponents are a sample too, so the error
+   * is taken from how much the answer differs between separate groups of them, and more
+   * are sampled when that is what leaves it open.
+   *
+   * `ref` is the option the loss is measured from. That is the one to play, unless the
+   * player drew a number the solve often draws but threw other cards: then it is the
+   * solve's own version of that draw, so only the choice of cards is judged.
+   */
+  grade(a, keep, line = 0.25, most = line < CLOSE ? 640000 : 80000) {
+    // Asked about smaller losses than CLOSE, this plays out more deals and calls fewer plays even.
+    // Then a play the solve itself mixes in still counts as even: what is left between them is its own error.
+    const even = min(CLOSE, line); const sure = min(0.01, line / 3);
+    const { v, me } = this; const mine = [...this.hands[me]]; const opts = this.options(); this.far ||= v.missing(this.s);
+    const share = this.left ? null : this.shares(); const tested = (o) => !share || share[o.a] >= RARE;
+    let chosen = opts.findIndex((o) => o.a === a); const same = chosen;
+    if (this.odd(a, keep)) { opts.push({ ...opts[chosen], keep, freq: null, label: `${opts[chosen].label}, your cards`, own: true }); chosen = opts.length - 1; }
+    if (this.n < 200) return { opts, chosen, best: chosen, ref: chosen, loss: 0, se: 0, wrongCards: false, thin: true };
+
+    let cum; let z; const tally = () => { cum = new Float64Array(this.n); z = 0; for (let i = 0; i < this.n; i += 1) { z += this.wt[i]; cum[i] = z; } };
+    tally();
+    // Up to the first draw the solve comes with the worth of every choice. Only odd discards are
+    // played out there, side by side with the solve's own.
+    const { stage, node } = this.s; const known = stage < 2; const row = known ? Solve.first(this.s, stage, node) : 0; const told = known ? opts.map((o) => v.worth[(row + o.a) * v.NC + v.rank[this.cls[me]]] / 500) : null;
+    const run = known ? (chosen === same ? [] : [same, chosen]) : opts.map((o, j) => j);
+    const k = opts.length; const sum = new Float64Array(k); const part = new Float64Array(GROUPS * k); const met = new Float64Array(GROUPS);
+    const batch = 10000; let n = 0; let spent = 0; const decks = line < CLOSE ? 8 : 2; let best = 0; let loss = 0; let se = known ? 0 : 1; const real = v.seed;
+    const spread = (i, j) => {
+      const by = (sum[i] - sum[j]) / n; let e = 0;
+      for (let g = 0; g < GROUPS; g += 1) e += (part[g * k + i] - part[g * k + j] - met[g] * by) ** 2;
+      return [by, Math.sqrt(e * GROUPS / (GROUPS - 1)) / n];
+    };
+    const gap = (i, j) => (known ? [told[i] - told[j], i === j ? 0 : i === chosen || j === chosen ? Math.max(0.01, se) : 0.01] : spread(i, j));
+    if (known && !run.length) { n = 1; for (let j = 0; j < k; j += 1) if (tested(opts[j]) && (best < 0 || !tested(opts[best]) || told[j] > told[best])) best = j; sum.set(told); }
+    if (this.river) {
+      // Solved during the hand: every ending against every opponent sampled, so no cards are dealt out.
+      n = 1; const now = opts.map((o) => { const e = new Float64Array(this.n); for (let i = 0; i < this.n; i += 1) if (this.wt[i] > 0) this.ends(i, o.a, (w, x) => { e[i] += w * x; }); return e; });
+      for (let i = 0; i < this.n; i += 1) { const g = i % GROUPS; met[g] += this.wt[i]; for (let j = 0; j < k; j += 1) { const x = this.wt[i] * now[j][i]; sum[j] += x; part[g * k + j] += x; } }
+      best = -1; for (let j = 0; j < k; j += 1) if (tested(opts[j]) && (best < 0 || sum[j] > sum[best])) best = j;
+      if (best < 0) best = chosen;
+      [loss, se] = gap(best, chosen); spent = most;
+    }
+    while (run.length && spent < most) {
+      const shift = Math.random(); let i = 0;
+      for (let b = 0; b < batch; b += 1) {
+        const u = (b + shift) / batch * z;
+        while (i < this.n - 1 && cum[i] < u) i += 1;
+        const seed = (Math.random() * 2 ** 32) | 0; const g = i % GROUPS; met[g] += 1;
+        for (const j of run) {
+          v.seed = seed;
+          for (let q = 0; q < 5; q += 1) { v.w[me * 5 + q] = mine[q]; v.w[(1 - me) * 5 + q] = this.h[i * 5 + q]; }
+          v.lo = this.lo | this.plo[i]; v.hi = this.hi | this.phi[i];
+          const x = v.playOut(this.s, me, opts[j].a, opts[j].keep);
+          sum[j] += x; part[g * k + j] += x;
+        }
+      }
+      n += batch; spent += batch;
+      if (known) {
+        let by; [by, se] = spread(same, chosen);
+        told[chosen] = told[same] - by;
+      }
+      best = -1; const by = known ? told : sum;
+      for (let j = 0; j < k; j += 1) if (tested(opts[j]) && (best < 0 || by[j] > by[best])) best = j;
+      [loss, se] = gap(best, chosen);
+      if (n >= 20000 && (Math.abs(loss - line) > 3 * se || se < sure)) break;
+      if (n >= 40000 * this.decks && this.decks < decks) { this.more(this.decks); tally(); n = 0; sum.fill(0); part.fill(0); met.fill(0); }
+    }
+    v.seed = real;
+    // The solve's own main play is only called worse on stronger evidence than the rest.
+    let mix = 0;
+    opts.forEach((o, j) => {
+      const [by, e] = gap(best, j); o.ev = known ? told[j] : sum[j] / n; const level = j === best || by <= Math.max(even, (o.freq >= 0.5 ? 3 : 2) * e) || by <= CLOSE && o.freq >= 0.1;
+      o.close = level && tested(o); o.unsure = level && !tested(o);
+      if (o.close) mix += o.freq ?? 0;
+    });
+    // What to do here. The stored strategy can favour a clearly worse play, because it
+    // answers several situations at once, so only its mix among equals is used.
+    const top = best;
+    opts.forEach((o, j) => { o.play = mix < 0.05 ? Number(j === top) : o.close ? (o.freq ?? 0) / mix : 0; });
+    opts.forEach((o, j) => { if (o.play > opts[best].play) best = j; });
+    // The same number of cards is as good as anything, so the question is only which cards.
+    // A sampled price is measured from the play to make, not from whichever came out highest by luck.
+    const from = known ? top : best;
+    const ref = opts[chosen].own && opts[same].close ? same : from;
+    [loss, se] = gap(ref, chosen); loss = Math.max(0, loss);
+    if (opts[chosen].close || opts[chosen].unsure) loss = 0;
+    const wrongCards = !!opts[chosen].own && opts[ref].a === a && loss >= min(0.02, line);
+    return { opts, chosen, best, ref, loss, se, n, wrongCards, top: opts[from].ev, rough: this.rough };
+  }
+}
+
+/** Average win for `me` when the solve plays both sides. For checking. */
+export function selfPlay(solve, me, hands) {
+  let a = 0; let b = 0; const s = start();
+  for (let i = 0; i < hands; i += 1) {
+    solve.lo = 0; solve.hi = 0;
+    for (let j = 0; j < 10; j += 1) solve.w[j] = solve.card();
+    const x = solve.playOut(s, me, -1, 0);
+    a += x; b += x * x;
+  }
+  a /= hands;
+  return { mean: a, se: Math.sqrt((b / hands - a * a) / hands) };
+}

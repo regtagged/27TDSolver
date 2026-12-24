@@ -1,0 +1,123 @@
+/** Runs the trainer's engine beside the page: loads the solve, deals, grades. */
+import { Folded, Solve, Deal } from './engine.js';
+import { facts } from './explain.js';
+import { fits, keyFrom, unseal } from './lock.js';
+
+let ready = null;
+let d = null;
+let key = null;
+class Offline extends Error {}
+
+async function get(url, options) {
+  let r;
+  try { r = await fetch(url, options); } catch { throw new Offline(); }
+  if (!r.ok) throw new Offline();
+  return r;
+}
+
+const manifest = async () => (await get('data/manifest.json', { cache: 'no-cache' })).json();
+
+/** Tries a key kept from last time, or a passphrase. Nothing big downloads until one fits. */
+async function open({ saved, pass }) {
+  const { lock } = await manifest();
+  if (!lock) return { open: true };
+  const k = pass ? await keyFrom(pass, lock.salt) : saved;
+  if (!k || !await fits(lock, k)) return { open: false };
+  key = k;
+  return { open: true, key };
+}
+
+let m = null;
+let store = null;
+/** Downloads one part, or takes it from last time, and unlocks and unzips it. */
+async function part(i, tell) {
+  const { file, size, raw } = m.parts[i]; const url = `data/${file}`;
+  let zipped = await store?.match(url).then((r) => r?.blob());
+  if (zipped?.size !== size) {
+    const reader = (await get(url)).body.getReader(); const bits = []; let got = 0;
+    try {
+      for (;;) { const { done, value } = await reader.read(); if (done) break; bits.push(value); got += value.length; tell(got, size); }
+    } catch { throw new Offline(); }
+    zipped = new Blob(bits);
+    if (zipped.size !== size) throw new Offline();
+    await store?.put(url, new Response(zipped)).catch(() => { /* no room: download again next time */ });
+  }
+  try {
+    if (m.lock) zipped = new Blob([await unseal(key, new Uint8Array(await zipped.arrayBuffer()))]);
+    const out = new Folded(raw); const reader = zipped.stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+    for (;;) { const { done, value } = await reader.read(); if (done) break; out.add(value); }
+    return out.done();
+  } catch (e) {
+    if (e instanceof RangeError) throw e;
+    await store?.delete(url).catch(() => { /* it is only a copy */ }); throw new Offline(); // damaged: download it again next time
+  }
+}
+
+async function load() {
+  m = await manifest();
+  // Kept between visits where the browser allows it, so nothing downloads twice.
+  store = self.caches ? await caches.open(`td27-${m.id}`).catch(() => null) : null;
+  if (store) for (const k of await caches.keys()) if (k.startsWith('td27-') && k !== `td27-${m.id}`) caches.delete(k);
+  const all = await part(0, (got, size) => postMessage({ got, size }));
+  return new Solve(all.slice(0, m.abs), all.slice(m.abs, all.size));
+}
+
+// The games in memory, latest last. One takes 15 to 40 MB, so only a few stay.
+const HELD = 6;
+/** Sees that all of `games` are in memory, dropping only others to make room. */
+async function bring(solve, games) {
+  await Promise.all(games.map(async (g) => { if (!solve.games.has(g)) solve.addGame(g, await part(1 + g, (got, size) => postMessage({ got, size, piece: true }))); }));
+  for (const g of games) { const t = solve.games.get(g); solve.games.delete(g); solve.games.set(g, t); }
+  for (const g of solve.games.keys()) { if (solve.games.size <= HELD) break; if (!games.includes(g)) solve.games.delete(g); }
+}
+/** The solver plays until it is the player's turn, loading the game they are in when it starts. */
+async function advance(solve) { for (d.advance(); d.wants !== null; d.advance()) await bring(solve, [d.wants]); }
+
+const view = () => ({
+  seat: d.me,
+  stage: d.s.stage,
+  cards: [...d.hands[d.me]],
+  // What the opponent threw and caught stays hidden until the hand is over.
+  log: d.log.map((e) => (e.seat === d.me || d.over || e.draw === undefined ? e : { ...e, thrown: [], got: [] })),
+  ...d.facing(),
+  over: d.over,
+  theirs: d.over ? [...d.hands[1 - d.me]] : null,
+  options: d.over ? [] : d.options().map(({ a, label }) => ({ a, label })),
+});
+
+// The review of a play already made, while the solve's next piece is still to come. If that
+// download fails, acting again picks up from there instead of playing twice.
+let owed = null;
+
+const api = {
+  new({ seat }, solve) {
+    owed = null;
+    // A button that folds first leaves the big blind nothing to do, so deal again.
+    do d = new Deal(solve, seat === 0 || seat === 1 ? seat : Math.random() < 0.5 ? 0 : 1).advance(); while (d.over);
+    return view();
+  },
+  // With `stop` set, a blunder is priced but not played: the page asks what to do.
+  async act({ a, keep, stop, line, force, ai }, solve) {
+    let review = owed?.review ?? null;
+    if (!owed && !force) {
+      const { pot, owe } = d.facing(); await bring(solve, d.needs(a, keep));
+      // `paid` is what I have put in so far, so EVs can be shown from here on, with a fold worth 0.
+      review = { paid: (pot - (owe || 0)) / 2, stage: d.s.stage, cards: [...d.hands[d.me]], ...d.grade(a, keep, line) };
+      if (ai) review.facts = facts(d, review);
+      if (stop && !review.rough && review.loss >= line) return { review, held: true, ...view() };
+    }
+    if (!owed) { d.apply(a, keep); owed = { review }; }
+    await advance(solve); owed = null;
+    return { review, held: false, ...view() };
+  },
+};
+
+onmessage = async ({ data: { n, name, body } }) => {
+  try {
+    if (name === 'open') { postMessage({ n, value: await open(body) }); return; }
+    ready ??= load().catch((e) => { ready = null; throw e; });
+    postMessage({ n, value: await api[name](body, await ready) });
+  } catch (e) {
+    postMessage({ n, error: e instanceof RangeError ? 'This device does not have enough free memory for the solve. Try a computer.' : e instanceof Offline ? 'The solve could not be downloaded. Check your connection and try again.' : e.message });
+  }
+};

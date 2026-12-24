@@ -3,6 +3,7 @@ import { Folded, Solve, Deal } from './engine.js';
 import { facts } from './explain.js';
 import { fits, keyFrom, unseal } from './lock.js';
 
+const { min } = Math;
 let ready = null;
 let d = null;
 let key = null;
@@ -70,8 +71,32 @@ async function bring(solve, games) {
   for (const g of games) { const t = solve.games.get(g); solve.games.delete(g); solve.games.set(g, t); }
   for (const g of solve.games.keys()) { if (solve.games.size <= HELD) break; if (!games.includes(g)) solve.games.delete(g); }
 }
+// The last draw is solved during the hand, shared among the cores there are.
+let crew = null;
+/** Deals out the nine rounds by size, and returns what asks whoever holds each. Null to do it all here. */
+function pool(cells) {
+  const size = min(4, (navigator.hardwareConcurrency || 1) - 1); if (size < 2 || !self.Worker) return null;
+  crew ??= Array.from({ length: size }, () => new Worker(new URL('./cell.js', import.meta.url), { type: 'module' }));
+  const load = crew.map(() => 0); const who = []; const cost = cells.map((c) => c.sets[0].n + c.sets[1].n);
+  for (const i of cells.map((_, k) => k).sort((a, b) => cost[b] - cost[a])) { const w = load.indexOf(min(...load)); who[i] = w; load[w] += cost[i]; }
+  crew.forEach((w, k) => w.postMessage({ hold: cells.map((c, i) => [i, c]).filter(([i]) => who[i] === k) }));
+  return async (jobs) => {
+    const out = [];
+    await Promise.all(crew.map((w, k) => { const mine = jobs.map((j, i) => i).filter((i) => who[jobs[i].cell] === k); return mine.length ? new Promise((ok, no) => {
+      w.onmessage = ({ data }) => { mine.forEach((i, n) => { out[i] = data[n]; }); ok(); }; w.onerror = w.onmessageerror = () => no(new Error('a core stopped')); w.postMessage({ jobs: mine.map((i) => jobs[i]) });
+    }) : null; }));
+    return out;
+  };
+}
+
+/** Solves the last draw. If that fails, on a small phone say, the hand goes on with the stored strategy. */
+async function lastDraw() {
+  postMessage({ busy: true });
+  try { await d.lastDraw(pool); } catch { d.last = null; for (const w of crew ?? []) w.terminate(); crew = null; }
+}
+
 /** The solver plays until it is the player's turn, loading the game they are in when it starts. */
-async function advance(solve) { for (d.advance(); d.wants !== null; d.advance()) await bring(solve, [d.wants]); }
+async function advance(solve) { for (d.advance(); d.wants !== null || d.due; d.advance()) if (d.due) await lastDraw(); else await bring(solve, [d.wants]); }
 
 const view = () => ({
   seat: d.me,
@@ -94,6 +119,7 @@ const api = {
     owed = null;
     // A button that folds first leaves the big blind nothing to do, so deal again.
     do d = new Deal(solve, seat === 0 || seat === 1 ? seat : Math.random() < 0.5 ? 0 : 1).advance(); while (d.over);
+    d.deep = true;
     return view();
   },
   // With `stop` set, a blunder is priced but not played: the page asks what to do.

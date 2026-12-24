@@ -1,53 +1,48 @@
 /**
- * The trainer must agree with the GPU solve it plays. Skipped where the exported
- * solve is not on disk: td27 --load final.avg --pack solves/heads-up makes it, and
- * node trainer/pack.js shrinks it to what is tested here.
+ * The trainer must play and price as the solve it was packed from does. Skipped where
+ * the solve is not on disk: gpu/shrink.cpp and node trainer/pack.js make it.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Solve, Deal, selfPlay } from '../trainer/engine.js';
 import { unpack } from '../trainer/pack.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const ready = ['solves/web/manifest.json', 'solves/heads-up.csv'].every((f) => existsSync(root + f));
+const ready = existsSync(`${root}solves/web/manifest.json`);
 const solve = ready ? new Solve(...unpack(`${root}solves/web`)) : null;
 const opt = { skip: !ready };
 const cards = (t) => t.split(' ').map((c) => '23456789TJQKA'.indexOf(c[0]) * 4 + 'shdc'.indexOf(c[1])).sort((a, b) => a - b);
 const popcount = (x) => { let n = 0; for (let v = x >>> 0; v; v &= v - 1) n += 1; return n; };
 
-test('solve against itself earns the button what the GPU measured', opt, () => {
-  const { mean, se } = selfPlay(solve, 1, solve.gto, 2000000);
+// What the button won in real-card matches of the packed files on the 3090.
+test('the solve against itself earns the button what the full solve does', opt, () => {
+  const { mean, se } = selfPlay(solve, 1, 3000000);
   console.log(`button ${(mean * 100).toFixed(2)} +- ${(se * 100).toFixed(2)} bb/100`);
-  assert.ok(Math.abs(mean * 100 - 13.99) < 4 * se * 100 + 0.5);
+  assert.ok(Math.abs(mean * 100 - 13.3) < 4 * se * 100 + 0.3);
 });
 
-// The GPU measured this player at -13.71 in the big blind and +15.18 on the button.
-test('the player who prices decisions earns what the GPU measured', opt, () => {
-  for (const [me, want] of [[0, -13.71], [1, 15.18]]) {
-    const { mean, se } = selfPlay(solve, me, solve.hero, 8000000);
-    console.log(`seat ${me}: ${(mean * 100).toFixed(2)} +- ${(se * 100).toFixed(2)}, GPU ${want}`);
-    assert.ok(Math.abs(mean * 100 - want) < 4 * se * 100);
+test('the stored worth of early choices is what playing them out gives', opt, () => {
+  const spot = { stage: 0, node: 0, pre: 0, r1: 0, d1: 0, d2: 0, d3: 0, r2: 0, c: 0, bb: 0 }; const N = 400000;
+  for (const [me, at, hand, a] of [
+    [1, {}, '2s 3h 4d 7c 8s', 2], [1, {}, '2s 7h 9d Tc Js', 2], [1, {}, '2s 3h 4d 5c Ks', 2], [1, {}, '6s 7h Jd Kc As', 2],
+    [0, { node: 2 }, '2s 4h 7d Jc Ks', 1], [0, { node: 2 }, '2s 3h 5d 7c Ks', 2], [1, { stage: 1, node: 4, c: 2, bb: 3 }, '2s 3h 7d Kc Ks', 2], [0, { stage: 1, c: 2 }, '2s 6h 7d Jc Ks', 2]]) {
+    const mine = cards(hand); const cls = solve.classify(Uint8Array.from(mine), 0); const s = { ...spot, ...at }; let z = 0; let z2 = 0; let w = 0;
+    for (let i = 0; i < N; i += 1) {
+      solve.lo = 0; solve.hi = 0; for (const c of mine) if (c < 26) solve.lo |= 1 << c; else solve.hi |= 1 << (c - 26);
+      const his = [0, 0, 0, 0, 0].map(() => solve.card()); const o = solve.classify(Uint8Array.from(his), 0); his.sort((x, y) => x - y); let p = 1;
+      // How often the other player gets here with that hand.
+      if (me === 0) { solve.probs(spot, 0, 0, o); p = solve.p[2]; } else if (s.stage) { solve.probs(spot, 0, 2, o); p = solve.p[1]; solve.probs({ ...s, bb: 0 }, 1, 0, o); p *= solve.p[s.bb]; }
+      if (!(p > 0) || solve.rnd() > p) continue;
+      const theirs = Uint8Array.from(his); if (me && s.stage) solve.redraw(theirs, 0, solve.keepFor(1, o, s.bb));
+      mine.forEach((c, q) => { solve.w[me * 5 + q] = c; }); theirs.forEach((c, q) => { solve.w[(1 - me) * 5 + q] = c; });
+      const x = solve.playOut(s, me, a, s.stage ? solve.keepFor(1, cls, a) : 0); w += 1; z += x; z2 += x * x;
+    }
+    z /= w; const se = Math.sqrt((z2 / w - z * z) / w); const told = solve.worth[(solve.first(s, s.stage, s.node) + a) * solve.NC + solve.rank[cls]] / 500;
+    console.log(`${me ? 'button' : 'big blind'} ${hand}, ${s.stage ? 'draws' : 'action'} ${a}: ${told.toFixed(3)} stored, ${z.toFixed(3)} +- ${se.toFixed(3)} played out`);
+    assert.ok(Math.abs(told - z) < 0.08 + 3 * se);
   }
-});
-
-test('grades match the per-action EVs the GPU measured', opt, () => {
-  const rows = new Map(readFileSync(`${root}solves/heads-up.csv`, 'utf8').split('\n').map((l) => l.trim().split(',')).map((r, i, all) => (i ? [`${r[all[0].indexOf('node')]}|${r[all[0].indexOf('hand')]}|${r[all[0].indexOf('flush')]}`, Object.fromEntries(all[0].map((k, j) => [k, r[j]]))] : ['', null])));
-  const byHand = [...rows.values()].filter((r) => r && r.flush === '0');
-  const nodes = [...new Set(byHand.map((r) => r.node))];
-  let n = 0;
-  for (const t of ['2s 3h 4d 7c 8s', '2s 7h 9d Tc Js', '3s 6h 8d Tc Ks', '2s 3h 4d 5c Ks']) {
-    const mine = cards(t); const ranks = [...mine].map((c) => '23456789TJQKA'[c >> 2]);
-    const row = byHand.find((r) => r.node === nodes[0] && [...r.hand].sort().join('') === [...ranks].sort().join(''));
-    assert.ok(row, `no row for ${t}`);
-    const g = new Deal(solve, 1, mine).grade(2, 0, 0.25); const raise = g.opts.find((o) => o.a === 2);
-    console.log(`${t}: raise ${raise.ev.toFixed(3)} trainer, ${row.ev_raise} GPU; plays it ${(raise.freq * 100).toFixed(0)}%, ${row.raise} GPU`);
-    assert.ok(Math.abs(raise.ev - Number(row.ev_raise)) < 0.15);
-    assert.ok(Math.abs(g.opts.find((o) => o.a === 0).ev + 0.5) < 1e-9);
-    n += 1;
-  }
-  assert.equal(n, 4);
 });
 
 test('hands play through with 52 distinct cards and zero-sum results', opt, () => {
@@ -81,18 +76,37 @@ test('throwing away a made seven is a blunder, standing pat is not', opt, () => 
   assert.ok(good.loss < 0.05); assert.ok(bad.loss > 1);
 });
 
-test('only plays of about equal worth are mixed, and the best is played most', opt, () => {
+test('early mistakes are priced whichever option is chosen, and 0.01 is finer than the rest', opt, () => {
+  // Folding this on the button gives up about 1.5 bb. It was once called even, being under 2.
+  const d = new Deal(solve, 1, cards('2s 2h 3d 4c As')); const fold = d.grade(0, 0, 0.25); assert.ok(fold.loss > 1 && fold.loss < 2, `${fold.loss}`); assert.equal(fold.opts[fold.chosen].close, false);
+  let early = 0; let fine = 0;
+  for (let i = 0; i < 150; i += 1) {
+    const e = new Deal(solve, i & 1).advance();
+    while (!e.over && e.s.stage < 2) {
+      const o = e.options();
+      for (const x of o) {
+        const r = e.grade(x.a, x.keep, 0.25); const q = e.grade(x.a, x.keep, 0.01); if (r.thin || r.opts[r.chosen].unsure) continue;
+        const by = Math.max(...r.opts.filter((y) => !y.unsure).map((y) => y.ev)) - r.opts[r.chosen].ev; assert.equal(r.loss > 0, by > 0.05, `${x.label} ${by}`); early += r.loss > 0;
+        if (r.loss) assert.ok(Math.abs(q.loss - r.loss) < 1e-9); else if (q.loss) { fine += 1; assert.ok(q.loss > 0.01 && x.freq < 0.1); }
+      }
+      const p = o.reduce((m, x) => (x.freq > m.freq ? x : m)); e.apply(p.a, p.keep); e.advance();
+    }
+  }
+  console.log(`${early} early mistakes, ${fine} more found at 0.01`); assert.ok(early > 200 && fine > 0);
+});
+
+for (const seat of [0, 1]) test(`only plays of about equal worth are mixed, and the best is played most: seat ${seat}`, opt, () => {
   let d = new Deal(solve, 1, cards('2s 3h 4d 7c 8s'));
   assert.equal(d.grade(2, 0).loss, 0); assert.ok(d.grade(0, 0).loss > 1);
   let mixed = 0; let offs = 0; let seen = 0; let unsure = 0; let rough = 0;
-  for (let i = 0; i < 60; i += 1) {
-    d = new Deal(solve, i & 1).advance();
+  for (let i = 0; i < 30; i += 1) {
+    d = new Deal(solve, seat).advance();
     while (!d.over) {
       const o = d.options(); const pick = o[Math.floor(Math.random() * o.length)]; const r = d.grade(pick.a, pick.keep, 0.25, 20000);
       if (!r.thin) {
         const { pot, owe } = d.facing(); const fold = r.opts.find((x) => x.label === 'Fold');
         if (fold) assert.ok(Math.abs(fold.ev + (pot - owe) / 2) < 1e-9, 'folding costs what was already put in');
-        const { top } = r; seen += 1;
+        const top = Math.max(...r.opts.filter((x) => !x.unsure).map((x) => x.ev)); seen += 1; assert.equal(r.top, d.s.stage < 2 ? top : r.opts[r.best].ev);
         assert.ok(Math.abs(r.opts.reduce((s, x) => s + x.play, 0) - 1) < 1e-6);
         assert.equal(r.opts[r.best].play, Math.max(...r.opts.map((x) => x.play))); assert.ok(r.opts[r.best].close);
         for (const x of r.opts) { if (!x.close) { assert.equal(x.play, 0); assert.ok(x.unsure || top - x.ev > 0.05); } }
@@ -103,6 +117,36 @@ test('only plays of about equal worth are mixed, and the best is played most', o
     }
   }
   console.log(`${seen} decisions: ${mixed} mixed, ${offs} where the stored strategy favours a worse play, ${unsure} with an untested option on top, ${rough} off the solver's lines`);
+});
+
+test('of two equal plays the one the solve makes is recommended, however the opponents are sampled', opt, () => {
+  // Button, K-T-8-7-5 after drawing two against a big blind that drew four, then two. Standing pat and
+  // drawing one are worth the same and the solve draws one. Standing pat was once named as the best.
+  // One set of opponents prices the pat hand anywhere from 0.1 to 0.4 bb worse, so the average is judged.
+  let named = 0; const lost = [];
+  for (let i = 0; i < 10; i += 1) {
+    const d = new Deal(solve, 1, cards('5h 7c 8s Td Ks')); d.s = { ...d.s, stage: 1, node: 0, c: 2 };
+    const sees = (a) => {
+      const { stage, node } = d.s; const n = stage & 1 ? 6 : 3; const often = new Float64Array(6);
+      for (let j = 0; j < d.n; j += 1) { solve.probs(d.s, stage, node, d.cl[j]); for (let x = 0; x < n; x += 1) often[x] += d.wt[j] * solve.p[x]; }
+      const step = { s: { ...d.s }, often, usual: often.indexOf(Math.max(...often)), a }; d.reach *= often[a]; d.see(step); d.past.push(step);
+    };
+    sees(4); d.s = { ...d.s, stage: 2, node: 0, d1: 4 * 5 + 2, bb: 0 }; sees(1); d.s = { ...d.s, node: 6 }; sees(1);
+    d.s = { ...d.s, stage: 3, node: 0, r1: 5, c: 3 }; sees(2); d.s = { ...d.s, node: 3, bb: 2 };
+    const r = d.grade(2, 0b00111, 0.01); assert.equal(r.opts[r.chosen].own, undefined); named += r.opts[r.best].label === 'Draw 1'; lost.push(r.loss);
+  }
+  const mean = lost.reduce((x, y) => x + y, 0) / lost.length;
+  assert.ok(named >= 5, `${named} of 10`); assert.ok(mean > 0.1 && mean < 0.4, lost.join());
+});
+
+test('more opponents can be sampled in the middle of a hand', opt, () => {
+  for (let i = 0; i < 30; i += 1) {
+    const d = new Deal(solve, i & 1).advance(); while (!d.over && d.s.stage < 2 + i % 5) { const o = d.options(); const p = o.reduce((m, x) => (x.freq > m.freq ? x : m)); d.apply(p.a, p.keep); d.advance(); }
+    if (d.over || d.n < 200 || d.river) continue; // a solved last round keeps the opponents it was solved beside
+    const mean = () => { let x = 0; for (let j = 0; j < d.n; j += 1) x += d.wt[j] * solve.rank[d.cl[j]]; return x; }; const n = d.n; const was = mean(); d.more(3);
+    assert.ok(Math.abs(d.wt.reduce((x, y) => x + y, 0) - 1) < 1e-9); assert.ok(Math.abs(mean() - was) < 7462 * 6 / Math.sqrt(n), `${was} ${mean()} ${n}`); assert.ok(d.n > 2 * n);
+    for (let j = 0; j < d.n; j += 101) { assert.equal(solve.classify(d.h.slice(j * 5, j * 5 + 5), 0), d.cl[j]); for (let q = 0; q < 5; q += 1) { const c = d.h[j * 5 + q]; assert.ok(!(c < 26 ? d.lo >> c & 1 : d.hi >> (c - 26) & 1)); } }
+  }
 });
 
 test('the right number of cards but the wrong ones is noticed', opt, () => {

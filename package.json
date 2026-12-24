@@ -26,8 +26,5 @@
   },
   "engines": {
     "node": ">=18"
-  },
-  "dependencies": {
-    "@anthropic-ai/sdk": "^1.25.0"
   }
 }

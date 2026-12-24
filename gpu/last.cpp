@@ -276,6 +276,15 @@ static int cutOf(int m) { for (int i = 0; i < 5; i++) if (!(m >> i & 1)) return 
 // thrown. Taking out the draws that hold some thrown cards, by inclusion and exclusion, makes
 // them exact: those draws are the ones from keeping these cards too. This is the share of
 // "keep `sup`" in "keep `m`", for m inside sup.
+// How much of the other player's hands (as dealt, against an average deal) reach each of the 18 first
+// draws, for every hand here: by raise line, then the big blind's draw or the button's facing 0 to 4+.
+// Wants drawTables(). His hand is the one he was dealt: what he draws comes from the cards I left.
+static std::vector<float> firstDraws() {
+  static const double C[5][5] = { {1,0,0,0,0},{1,1,0,0,0},{1,2,1,0,0},{1,3,3,1,0},{1,4,6,4,1} }; std::vector<std::array<uint8_t, 13>> n(NC); std::vector<float> his(18 * (size_t)NC), o(18 * (size_t)NC, 0);
+  for (int h = 0; h < NC; h++) { n[h].fill(0); for (int i = 0; i < 5; i++) n[h][D.rank[h * 5 + i]]++; double w = 1; bool flat = true; for (int x : n[h]) { w *= C[4][x]; flat &= x < 2; } if (flat) w = D.suited[h * 32 + 31] > .5 ? 4 : w - 4; w /= 2598960;
+    float q[8][3], p[6]; Pub s; for (int nd : { 0, 2, 3, 4 }) strategy(s, 0, nd, byStr[h], q[nd]); const float btn[3] = { q[0][2], q[0][2] * q[3][1], q[0][2] * q[3][2] }, bb[3] = { q[2][1], q[2][2], q[2][2] * q[4][1] };
+    for (int l = 0; l < 3; l++) { his[l * 6 * (size_t)NC + h] = w * btn[l]; s.pre = l; strategy(s, 1, 0, byStr[h], p); for (int k = 0; k < 6; k++) his[(l * 6 + 1 + std::min(k, 4)) * (size_t)NC + h] += w * bb[l] * p[k]; } }
+  std::vector<std::thread> th; for (int t = 0; t < 12; t++) th.emplace_back([&, t] { for (int a = t; a < NC; a += 12) { double z[18] = { 0 }; for (int b = 0; b < NC; b++) { double x = 2598960 / 1533939.; for (int r = 0; r < 13; r++) if (n[a][r] && n[b][r]) x *= C[4 - n[a][r]][n[b][r]] / C[4][n[b][r]]; for (int r = 0; r < 18; r++) z[r] += x * his[r * (size_t)NC + b]; } for (int r = 0; r < 18; r++) o[r * (size_t)NC + a] = (float)z[r]; } }); for (auto &t : th) t.join(); return o; }
 HD inline float share(int m, int sup) { const float W[6] = { 2598960, 249900, 19600, 1176, 48, 1 }, ways[6] = { 1, 47, 1081, 16215, 178365, 1533939 }; int a = 0, b = 0; for (int i = 0; i < 5; i++) { a += m >> i & 1; b += sup >> i & 1; } return ((b - a) & 1 ? -1 : 1) * W[b] / ways[5 - a]; }
 // Where a range goes when it draws k by `ch`.
 static Vec forward(const Vec &r, const Choice &ch, int k) { Vec o(NC, 0); if (k == 0) { for (int h = 0; h < NC; h++) o[h] = r[h] * ch.p[31][h]; return o; }
@@ -374,6 +383,7 @@ static bool loadOne(const std::string &abs, const std::string &load) {
   for (int n = 0; n < 20; n++) for (int k = 0; k < 6; k++) CH[n][k] = k == 0 ? 1 : n == 0 ? 0 : CH[n-1][k-1] + CH[n-1][k];
   { std::vector<int> o(NC); std::iota(o.begin(), o.end(), 0); std::sort(o.begin(), o.end(), [](int a, int b) { return str[a] < str[b]; }); byStr.resize(NC); for (int i = 0; i < NC; i++) { byStr[i] = o[i]; if (i && str[o[i]] == str[o[i-1]]) { fprintf(stderr, "two hands of equal strength\n"); return false; } } for (int i = 0; i < NC; i++) str[o[i]] = i; }
   u64 cnt[STAGES] = { 8ull * NC, 21ull * NC, 750ull * NC, 4725ull * B3, 108000ull * B4, (u64)KEYS * 2400 * B4, (u64)KEYS * 36000 * B6 }; off[0] = 0; for (int i = 0; i < STAGES; i++) off[i + 1] = off[i] + cnt[i] * actionsAt(i);
+  if (load.empty()) return true;   // only the hands
   if (FILE *f = fopen(load.c_str(), "rb")) { char m[8] = { 0 }; int b = 0; size_t k = fread(m, 1, 8, f) + fread(&b, 4, 1, f); fclose(f);
     if (k == 9 && !memcmp(m, "NL27FULL", 8)) { FB = b; int fd = open(load.c_str(), O_RDONLY); struct stat sb; if (fd < 0 || fstat(fd, &sb) || (u64)sb.st_size != 4096 + 65536 + 2 * fullOff(7)) { fprintf(stderr, "%s is cut short\n", load.c_str()); return false; } const char *x = (const char *)mmap(nullptr, sb.st_size, PROT_READ, MAP_SHARED, fd, 0); if (x == MAP_FAILED) return false; fullB = (const uint16_t *)(x + 4096); fullP = (const uint16_t *)(x + 4096 + 65536); return true; } }
   int fd = open(load.c_str(), O_RDONLY); struct stat sb; if (fd < 0 || fstat(fd, &sb) || (u64)sb.st_size != off[STAGES] * 4) { fprintf(stderr, "%s does not match abs.bin\n", load.c_str()); return false; }

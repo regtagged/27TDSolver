@@ -42,6 +42,32 @@ public graph. Both are Monte Carlo CFR (Discounted CFR weights) on CUDA.
     ./tdn --players 3 --steps 200 --passes 8 --out 3way.csv
     python3 lines.py 3way.csv "BTN r"
 
+## Both games, two or three players: `limit.cu`
+
+`limit.cu` is the solver for badugi and for three-handed play. Heads-up 2-7 still uses the
+older solve: `limit.cu` scored 7.3 bb/100 a seat against a real-card attacker there, the older one 5.3.
+It plays 2-7 or badugi, heads-up or three-handed, from one
+tables file that holds everything about the cards: the hands, the odds of each draw and the odds
+that two hands share no card, discards included. Nothing is sampled. After the first draw every betting line is kept
+apart; `--merge` groups the lines of the two middle rounds in the bigger, rarer pots only. A solve
+is made of one game per pot and pair of first draws; they rest in 16 bits in main memory
+and visit the card in turn, so it stays under 24 GB there but wants up to 100 GB of main memory.
+
+Three-handed there are no cold calls, so every pot but one is played out by two players, over
+what the third left behind. The exception is four bets with all three in (button, small blind and
+big blind raise, then both others call). That pot is not played out: each hand is paid its share
+of it with three draws and no more betting, plus what later bets add to such a hand in the two-player pots of the same size. Check that the seats' winnings add up to about 0.
+
+    ./badugi-tables b1.bin badugi.tab [games] [groups]        # needs an earlier badugi solve
+    ./seven-tables abs.bin final1.bin+final1.late seven.tab [games] [2: half the last groups]
+    ./limit --tables badugi.tab --players 2 --iters 450 --every 20 --finish 100 --out runs/bh
+    ./limit --tables seven.tab --players 3 --merge --iters 400 --every 20 --finish 60 --out runs/s3
+
+It prints what each seat wins and how much a best opponent would add, inside the solver's own
+hand groups. `limit-attack.cpp` attacks the same files with real cards and gives the figure to
+quote: a floor on what the solve gives up in the real game. `badugi-pack.cpp` and `three-pack.cpp`
+write the trainer's files.
+
 ## What is exact and what is not
 
 Exact: the deck and card removal, the betting (cap four), pots, dead money, up
@@ -99,13 +125,6 @@ first visit where the browser allows it.
 
 The published copy is encrypted with the passphrase in `solves/passphrase.json`, which git
 ignores. Change it there and publish again.
-
-### Ask the AI
-
-Only on this computer: press "Why?" beside a weaker option and Claude explains it from the
-solver's own figures. It needs `npm install` and a Claude Console account with credit:
-
-    ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 
 `--pack` writes two tables. `.gto` is the average strategy, which the opponent plays.
 `.hero` is a player trained against it on every line, which plays out the rest of the

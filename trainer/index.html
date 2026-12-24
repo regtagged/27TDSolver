@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>2-7 triple draw trainer</title>
 <style>
-:root{color-scheme:dark;--bg:#121416;--card:#1b1e22;--raise:#262a30;--ink:#eceef0;--soft:#a3abb5;--line:#30353c;--accent:#7fb0f5;--on:#10151c;--bad:#ff9d94;--badbg:#38211f;--good:#7ad3a0;--red:#ff8a80;--blue:#8ab8ff;--green:#7ad3a0;--back:#43536a}
-:root[data-theme=light]{color-scheme:light;--bg:#f3f4f6;--card:#fff;--raise:#eef0f3;--ink:#16181b;--soft:#5d646d;--line:#dfe3e7;--accent:#1f5fbf;--on:#fff;--bad:#b3261e;--badbg:#fdeceb;--good:#1a7040;--red:#c4281c;--blue:#1f5fbf;--green:#1a7040;--back:#8fa3bd}
+:root{color-scheme:dark;--bg:#121416;--card:#1b1e22;--raise:#262a30;--ink:#eceef0;--soft:#a3abb5;--line:#30353c;--accent:#7fb0f5;--on:#10151c;--bad:#ff9d94;--badbg:#38211f;--good:#7ad3a0;--face:#f3f4f6;--back:#43536a}
+:root[data-theme=light]{color-scheme:light;--bg:#f3f4f6;--card:#fff;--raise:#eef0f3;--ink:#16181b;--soft:#5d646d;--line:#dfe3e7;--accent:#1f5fbf;--on:#fff;--bad:#b3261e;--badbg:#fdeceb;--good:#1a7040;--face:#fff;--back:#8fa3bd}
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
 main{max-width:1040px;margin:0 auto;padding:16px;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:16px}
@@ -23,18 +23,20 @@ section{background:var(--card);border-radius:14px;padding:18px;min-width:0}
 #last{background:var(--raise);border-radius:10px;padding:10px 14px;margin-bottom:18px;min-height:66px}
 #last b{display:block;font-size:20px;line-height:1.3}#last span{font-size:14px;color:var(--soft)}
 .cards{display:flex;gap:8px;margin:8px 0 0}
-.c{width:62px;height:86px;padding:0;border-radius:9px;border:1px solid var(--line);background:var(--raise);display:grid;place-content:center;text-align:center;font-size:25px;font-weight:700;line-height:1.1}
+.c{width:62px;height:86px;padding:0;border-radius:9px;border:1px solid var(--line);background:var(--face);display:grid;place-content:center;text-align:center;font-size:25px;font-weight:700;line-height:1.1}
 .c small{display:block;font-size:21px}.c.back{background:var(--back);border-color:transparent}
-.s0{color:var(--ink)}.s1{color:var(--red)}.s2{color:var(--blue)}.s3{color:var(--green)}
+/* Cards are light in both modes, so spades are black. */
+.s0{color:#16181b}.s1{color:#c4281c}.s2{color:#1f5fbf}.s3{color:#1a7040}
 button.c:disabled{opacity:1}.c[aria-pressed=true]{transform:translateY(10px);border:2px dashed var(--bad);opacity:.6}
 #note{border-left:4px solid var(--accent);background:var(--raise);border-radius:10px;padding:10px 14px;margin:-8px 0 18px}
+#gone{margin-top:20px;min-height:32px}#gone button{min-height:32px;padding:0 10px;font-size:14px}#goneList{margin-top:10px;display:grid;gap:8px}#goneList>div{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}#goneList .soft{font-size:14px;min-width:118px}.gone{display:flex;gap:4px}.c.tiny{width:34px;height:46px;font-size:16px;border-radius:6px}.c.tiny small{font-size:13px}
 #mid{margin:18px 0}#pot{font-size:22px;font-weight:700}#msg{min-height:24px;margin:0;color:var(--soft)}
 #acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:24px}#acts button{flex:1 1 90px;max-width:180px;min-height:46px;font-weight:600}
 #stop{background:var(--badbg);border-left:4px solid var(--bad);border-radius:10px;padding:14px;margin-top:24px}#stop p{margin:0 0 12px}
 #stop div{display:flex;flex-wrap:wrap;gap:8px}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:15px}th{font-weight:400;color:var(--soft);font-size:13px}
 th,td{text-align:right;padding:6px 3px;border-top:1px solid var(--line)}thead th{border:0}th:first-child,td:first-child{text-align:left}
-tr.you td{font-weight:700}td button{min-height:28px;padding:0 8px;border-radius:6px;font-size:13px;font-weight:400}#ai{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}#ai h3{margin:0 0 6px;font-size:14px}#ai p{margin:0;white-space:pre-wrap}#ai button{margin-top:10px}.bad{color:var(--bad)}.good{color:var(--good)}
+tr.you td{font-weight:700}td button{min-height:28px;padding:0 8px;border-radius:6px;font-size:13px;font-weight:400}.bad{color:var(--bad)}.good{color:var(--good)}
 ol{list-style:none;margin:0;padding:0;font-size:15px}li{padding:3px 0;display:flex;justify-content:space-between;gap:10px}li.st{color:var(--soft);font-size:13px;padding-top:10px}li.st:first-child{padding-top:0}
 li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
 #stats{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 24px;font-size:14px;color:var(--soft);align-items:center}#stats button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}#stats b{color:var(--ink)}
@@ -56,10 +58,11 @@ li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
 </section></form>
 <main hidden>
 <header>
-  <h1>2-7 triple draw trainer</h1>
+  <h1 id="title">2-7 triple draw trainer</h1>
+  <label id="games" hidden>Game <select id="game"><option value="">2-7 triple draw</option><option value="badugi">Badugi</option><option value="three-seven">2-7, three-handed</option><option value="three-badugi">Badugi, three-handed</option></select></label>
   <label>Seat <select id="seat"><option value="">Random</option><option value="1">Button</option><option value="0">Big blind</option></select></label>
   <label><input type="checkbox" id="stopOn" checked> Stop on a blunder of</label>
-  <select id="line" aria-label="Blunder size"><option value="0.1">0.10 bb</option><option value="0.25" selected>0.25 bb</option><option value="0.5">0.50 bb</option><option value="1">1 bb</option></select>
+  <select id="line" aria-label="Blunder size"><option value="0.01">0.01 bb</option><option value="0.1">0.10 bb</option><option value="0.25" selected>0.25 bb</option><option value="0.5">0.50 bb</option><option value="1">1 bb</option></select>
   <button id="theme"></button>
 </header>
 <div id="stats" role="group" aria-label="Session"></div>
@@ -71,6 +74,7 @@ li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
   <div id="mid"><div id="pot"></div><p id="msg" role="status"></p></div>
   <div class="row"><strong id="meName">You</strong><span class="soft" id="meDrew"></span></div>
   <div class="cards" id="me"></div>
+  <div id="gone"><button id="showGone" aria-expanded="false" aria-controls="goneList">Show discards</button><div id="goneList" hidden></div></div>
   <div id="acts"></div>
   <div id="stop" role="alert" hidden><p></p><div><button class="main" id="retry">Choose again</button><button id="anyway">Play it anyway</button></div></div>
 </section>
@@ -82,31 +86,35 @@ li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-const R = '23456789TJQKA', S = '♠♥♦♣', SN = ['spades', 'hearts', 'diamonds', 'clubs'];
+// Which game this page plays. Switching loads the page again. Badugi counts the ace low.
+const GAME = (() => { try { const x = localStorage.getItem('td27-game'); return ['badugi', 'three-seven', 'three-badugi'].includes(x) ? x : ''; } catch { return ''; } })(), THREE = GAME.startsWith('three');
+const BADUGI = GAME.endsWith('badugi'), KEY = GAME || 'td27', SIZE = BADUGI ? 4 : 5;
+const SEATS = THREE ? ['Small blind', 'Big blind', 'Button'] : ['Big blind', 'Button'];
+const R = BADUGI ? 'A23456789TJQK' : '23456789TJQKA', S = '♠♥♦♣', SN = ['spades', 'hearts', 'diamonds', 'clubs'];
 const STAGE = ['Before the first draw', 'First draw', 'After the first draw', 'Second draw', 'After the second draw', 'Third draw', 'Final betting', 'Showdown'];
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const bb = (x) => `${x < 0 ? '−' : ''}${Math.abs(x).toFixed(2)}`, signed = (x) => (x > 0 ? '+' : '') + bb(x);
 const name = (c) => R[c >> 2] + S[c & 3];
+const short = (c) => (BADUGI ? name(c) : R[c >> 2]); // suits only say something in badugi
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; /* private window: settings just are not kept */ } };
-let local = false; // served from this computer, where an AI can be asked
 let g = null, thrown = new Set(), busy = false, pending = null, reviews = [];
 const zero = { hands: 0, won: 0, made: 0, lost: 0, blunders: 0 };
-let stats = { ...zero, ...load('td27-stats', {}) };
+let stats = { ...zero, ...load(`${KEY}-stats`, {}) };
 const resetStats = el('button', '', 'Reset'); resetStats.setAttribute('aria-label', 'Reset session stats');
-resetStats.onclick = () => { if (!confirm('Set your session stats back to zero?')) return; stats = { ...zero }; save('td27-stats', stats); draw(); };
+resetStats.onclick = () => { if (!confirm('Set your session stats back to zero?')) return; stats = { ...zero }; save(`${KEY}-stats`, stats); draw(); };
 
 // Finished hands stay in this browser, newest first. `past` is the one being looked at.
 const HANDS = 200; let past = null, before = null, dealt = null, kept = true;
 let hands = readHands();
-function readHands() { const x = load('td27-history', []); return Array.isArray(x) ? x.filter((h) => h?.g?.over && Array.isArray(h.g.log) && Array.isArray(h.reviews)) : []; }
+function readHands() { const x = load(`${KEY}-history`, []); return Array.isArray(x) ? x.filter((h) => h?.g?.over && Array.isArray(h.g.log) && Array.isArray(h.reviews)).map((h) => ({ ...h, reviews: h.reviews.map(({ facts, ...r }) => r) })) : []; } // facts: left by a feature since removed, and big
 function remember() {
-  const { seat, stage, cards, theirs, pot, over, log } = g;
-  const h = { t: Date.now(), dealt, g: { seat, stage, cards, theirs, pot, over, log }, reviews: reviews.map(({ asked, answers, open, ...r }) => r) };
+  const { seat, stage, cards, theirs, versus, pot, over, log } = g;
+  const h = { t: Date.now(), dealt, g: { seat, stage, cards, theirs, versus, pot, over, log }, reviews: reviews.map(({ open, ...r }) => r) };
   const short = JSON.parse(JSON.stringify(h, (k, v) => (typeof v === 'number' && !Number.isInteger(v) ? Number(v.toFixed(4)) : v)));
   // Another tab may have added hands. When the browser is out of room, the oldest go first.
   hands = [short, ...(kept ? readHands() : hands)].slice(0, HANDS); const all = hands;
-  for (kept = save('td27-history', hands); !kept && hands.length > 1;) { hands = hands.slice(0, Math.floor(hands.length * 0.8)); kept = save('td27-history', hands); }
+  for (kept = save(`${KEY}-history`, hands); !kept && hands.length > 1;) { hands = hands.slice(0, Math.floor(hands.length * 0.8)); kept = save(`${KEY}-history`, hands); }
   if (!kept) hands = all;
 }
 function openPast(h) { if (busy) return; if (!past) before = shown; past = h; const worst = h.reviews.reduce((a, r) => (!a || r.loss > a.loss ? r : a), null); showReview(worst); draw(); }
@@ -119,18 +127,19 @@ function drawPast() {
   $('past').replaceChildren(...hands.map((h) => {
     const li = el('li'), b = el('button'), lost = h.reviews.reduce((z, r) => z + (r.rough ? 0 : r.loss), 0), bad = h.reviews.filter(blunder).length;
     b.append(el('span', '', (h.dealt || h.g.cards).map(name).join(' ')), el('span', h.g.over.won < 0 ? 'bad' : h.g.over.won > 0 ? 'good' : '', `${signed(h.g.over.won)} bb`),
-      el('span', 'soft', `${h.g.seat ? 'Button' : 'Big blind'} · ${when(h.t)}`), el('span', bad ? 'bad fine' : 'soft', bad ? `${bad} ${bad > 1 ? 'blunders' : 'blunder'}, −${lost.toFixed(2)}` : lost >= 0.005 ? `EV lost ${lost.toFixed(2)}` : h.reviews.every((r) => r.rough) ? 'Not graded' : h.reviews.some((r) => r.rough) ? 'No graded mistakes' : 'No mistakes'));
+      el('span', 'soft', `${SEATS[h.g.seat]} · ${when(h.t)}`), el('span', bad ? 'bad fine' : 'soft', bad ? `${bad} ${bad > 1 ? 'blunders' : 'blunder'}, −${lost.toFixed(2)}` : lost >= 0.005 ? `EV lost ${lost.toFixed(2)}` : h.reviews.every((r) => r.rough) ? 'Not graded' : h.reviews.some((r) => r.rough) ? 'No graded mistakes' : 'No mistakes'));
     b.setAttribute('aria-current', h === past); b.disabled = busy; b.onclick = () => openPast(h); li.append(b); return li;
   }));
   $('past').scrollTop = at; if (had >= 0) $('past').querySelectorAll('button')[had]?.focus({ preventScroll: true });
 }
 
-const worker = new Worker('worker.js', { type: 'module' }), waiting = new Map(); let asked = 0;
+const worker = new Worker(GAME ? `worker.js?${GAME}` : 'worker.js', { type: 'module' }), waiting = new Map(); let asked = 0;
 worker.onmessage = ({ data }) => {
+  if (data.busy) { $('msg').textContent = data.busy === 4 ? 'The solver is working out the bets from here…' : 'The solver is working out the last draw…'; return; }
   if (data.size) {
-    if (g) return;
-    const mb = (x) => Math.round(x / 1e6);
-    $('last').replaceChildren(el('b', '', 'Loading the solve…'), el('span', '', data.old ? 'Already on this device.' : `${mb(data.got)} of ${mb(data.size)} MB. Only your first visit downloads it.`));
+    const mb = (x) => (x / 1e6).toFixed(1);
+    if (data.piece) $('msg').textContent = `Loading this line, ${mb(data.got)} of ${mb(data.size)} MB…`;
+    else if (!g) $('last').replaceChildren(el('b', '', 'Loading the solve…'), el('span', '', `${mb(data.got)} of ${mb(data.size)} MB. The rest loads as you play, and is kept for next time.`));
     return;
   }
   const { yes, no } = waiting.get(data.n); waiting.delete(data.n);
@@ -143,17 +152,26 @@ async function run(work, note) {
   busy = true; $('msg').textContent = note; draw();
   try { await work(); busy = false; draw(); } catch (e) { busy = false; draw(); $('msg').textContent = e.message; if (!g) $('last').replaceChildren(el('b', '', 'Not loaded')); }
 }
+// Discards stay hidden until asked for, and are hidden again when the page is next opened.
+let showGone = false;
+$('showGone').onclick = () => { showGone = !showGone; draw(); };
+function drawGone(g) {
+  const at = (seat) => (g?.log ?? []).filter((e) => e.seat === seat && e.draw && e.thrown.length); const sides = g ? [['Your discards', at(g.seat)], ['Solver\u2019s discards', at(rival(g))]].filter(([, x]) => x.length) : [];
+  $('gone').hidden = !g; $('showGone').disabled = !sides.length; $('showGone').textContent = showGone ? 'Hide discards' : 'Show discards'; $('showGone').setAttribute('aria-expanded', showGone);
+  $('goneList').hidden = !showGone || !sides.length;
+  $('goneList').replaceChildren(...(showGone ? sides : []).map(([title, draws]) => { const d = el('div'); d.append(el('span', 'soft', title), ...draws.map((e) => { const x = el('div', 'gone'); x.setAttribute('role', 'img'); x.setAttribute('aria-label', `${STAGE[e.stage]}: ${e.thrown.map((c) => `${R[c >> 2]} of ${SN[c & 3]}`).join(', ')}`); x.title = STAGE[e.stage]; x.append(...e.thrown.map((c) => { const k = cardEl(c); k.classList.add('tiny'); return k; })); return x; })); return d; }));
+}
 const deal = () => run(async () => {
   const seat = $('seat').value; g = await call('new', { seat: seat === '' ? null : Number(seat) });
   past = null; dealt = g.cards; thrown.clear(); pending = null; reviews = []; showReview(null);
 }, 'Dealing…');
 
 function act(a, force = false) {
-  let keep = 31; for (const i of thrown) keep &= ~(1 << i);
+  let keep = (1 << SIZE) - 1; for (const i of thrown) keep &= ~(1 << i);
   if (!(g.stage & 1)) keep = 0;
   const retrying = reviews.length && reviews.at(-1).open;
   return run(async () => {
-    const next = await call('act', { a, keep, force, stop: $('stopOn').checked, line: Number($('line').value), ai: local });
+    const next = await call('act', { a, keep, force, stop: $('stopOn').checked, line: Number($('line').value) });
     const { review } = next;
     if (review) {
       review.at = g.log.length;
@@ -165,7 +183,7 @@ function act(a, force = false) {
     pending = next.held ? a : null; g = next;
     if (!next.held) thrown.clear();
     if (g.over) { stats.hands += 1; stats.won += g.over.won; remember(); }
-    save('td27-stats', stats);
+    save(`${KEY}-stats`, stats);
   }, force ? 'Playing on…' : 'Checking your play…');
 }
 
@@ -182,23 +200,24 @@ function draw() {
   const add = (text, f, main, off) => { const b = el('button', main ? 'main' : '', text); b.disabled = busy || off; b.onclick = f; acts.append(b); };
   if (past) { $('stop').hidden = true; acts.hidden = false; }
   $('logTitle').textContent = past ? 'Past hand' : 'This hand'; $('fresh').textContent = past ? 'Close' : 'New hand'; $('fresh').onclick = past ? closePast : deal;
+  drawGone(past ? past.g : g);
   if (!g && !past) { add('Deal', deal, true); return; }
   drawHand(past ? past.g : g, past ? past.reviews : reviews, past ? null : pending, add);
 }
 function drawHand(g, reviews, pending, add) {
-  const drawing = (g.stage & 1) && !g.over; const [me, op] = g.seat ? ['Button', 'Big blind'] : ['Big blind', 'Button'];
-  $('oppName').textContent = `Solver (${op.toLowerCase()})`; $('meName').textContent = `You (${me.toLowerCase()})`;
+  const drawing = (g.stage & 1) && !g.over; const vs = rival(g);
+  $('oppName').textContent = vs < 0 ? 'Solvers' : `Solver (${SEATS[vs].toLowerCase()})`; $('meName').textContent = `You (${SEATS[g.seat].toLowerCase()})`;
   const say = (e) => tell(e, g.seat); const drew = (seat) => g.log.filter((e) => e.seat === seat && e.draw !== undefined).map((e) => e.draw || 'pat').join(', ');
-  for (const [id, seat] of [['oppDrew', 1 - g.seat], ['meDrew', g.seat]]) $(id).textContent = drew(seat) ? `Draws: ${drew(seat)}` : '';
+  for (const [id, seat] of [['oppDrew', vs], ['meDrew', g.seat]]) $(id).textContent = drew(seat) ? `Draws: ${drew(seat)}` : '';
   // Up top: the newest action, then what led to it on this street.
   const now = g.log.at(-1); const same = now ? g.log.filter((e) => e.stage === now.stage && e !== now) : [];
   $('last').replaceChildren(el('b', '', now ? say(now) : 'You are first to act'), el('span', '', now ? [STAGE[now.stage], ...same.map((e) => say(e))].join(' · ') : STAGE[0]));
   if (past) $('last').replaceChildren(el('b', '', `Past hand, ${when(past.t)}`), el('span', '', past.dealt ? `You were dealt ${past.dealt.map(name).join(' ')}` : ''));
   $('pot').textContent = `Pot ${g.pot} bb`;
   if (g.over) $('pot').textContent = g.over.won > 0 ? `You win ${bb(g.over.won)} bb` : g.over.won < 0 ? `You lose ${bb(-g.over.won)} bb` : 'Split pot';
-  $('opp').replaceChildren(...(g.theirs ? g.theirs.map((c) => cardEl(c)) : [0, 1, 2, 3, 4].map(() => el('div', 'c back'))));
+  $('opp').replaceChildren(...(g.theirs ? g.theirs.map((c) => cardEl(c)) : Array.from({ length: SIZE }, () => el('div', 'c back'))));
   $('me').replaceChildren(...g.cards.map((c, i) => cardEl(c, i, drawing)));
-  if (!busy) $('msg').textContent = g.over ? (g.over.how === 'fold' ? (g.over.by === g.seat ? 'You folded.' : 'The solver folded.') : 'Showdown.') : pending !== null ? '' : drawing ? 'Click the cards you want to throw away.' : g.owe ? `${bb(g.owe)} bb to call.` : 'Your turn.';
+  if (!busy) $('msg').textContent = g.over ? (g.over.how === 'three' ? 'All three are in for four bets. That pot is not played out here: you are paid what your hand is worth in it on average.' : g.over.how === 'fold' ? (g.over.by === g.seat ? 'You folded.' : THREE && !g.theirs ? 'The others folded.' : 'The solver folded.') : 'Showdown.') : pending !== null ? '' : drawing ? 'Click the cards you want to throw away.' : g.owe ? `${bb(g.owe)} bb to call.` : 'Your turn.';
   if (past) { const i = hands.indexOf(past); add('Older', () => openPast(hands[i + 1]), false, i < 0 || i + 1 >= hands.length); add('Newer', () => openPast(hands[i - 1]), false, i < 1); add('Close', closePast, true); }
   else if (g.over) add('Next hand', deal, true);
   else if (pending === null) {
@@ -214,23 +233,25 @@ function drawHand(g, reviews, pending, add) {
   const log = $('log'); log.replaceChildren(); let stage = -1;
   g.log.forEach((e, i) => {
     if (e.stage !== stage) { stage = e.stage; log.append(el('li', 'st', STAGE[stage])); }
-    const t = say(e) + (e.draw && e.got.length ? `: ${e.thrown.map(name).join(' ')} → ${e.got.map(name).join(' ')}` : '');
+    const t = say(e) + (showGone && e.draw && e.got.length ? `: ${e.thrown.map(name).join(' ')} → ${e.got.map(name).join(' ')}` : '');
     const li = el('li', '', t); const r = reviews.find((x) => x.at === i);
     if (r) { const b = el('button', blunder(r) ? 'bad' : '', r.loss ? `−${r.loss.toFixed(2)}` : 'OK'); b.title = 'Show the review'; b.onclick = () => showReview(r); li.append(b); }
     log.append(li);
   });
 }
+// The other seat in the hand, or -1 while two others are.
+function rival(g) { return THREE ? g.versus ?? -1 : 1 - g.seat; }
 function tell(e, seat) {
-  const you = e.seat === seat; const who = you ? 'You' : 'Solver';
+  const you = e.seat === seat; const who = you ? 'You' : THREE ? SEATS[e.seat] : 'Solver';
   if (e.draw === undefined) return `${who} ${you ? e.label.replace(/s$/, '') : e.label}`;
   return e.draw ? `${who} ${you ? 'draw' : 'draws'} ${e.draw}` : `${who} ${you ? 'stand' : 'stands'} pat`;
 }
 function wrongCards(r) {
-  const held = (o) => r.cards.filter((c, i) => o.keep >> i & 1).map((c) => R[c >> 2]).join('') || 'nothing';
+  const held = (o) => r.cards.filter((c, i) => o.keep >> i & 1).map(short).join(BADUGI ? ' ' : '') || 'nothing';
   return `Right number of cards, but the wrong ones: keep ${held(r.opts[r.ref])}, not ${held(r.opts[r.chosen])}.`;
 }
 let shown = null;
-function blunder(r) { return !r.rough && r.loss >= Number($('line').value); }
+function blunder(r) { return !r.rough && (r.clear ?? r.loss) >= Number($('line').value); }
 function showReview(r) {
   shown = r; const box = $('rev'); $('revTitle').textContent = 'Your last decision';
   if (!r) { box.className = 'soft'; box.textContent = 'Make a decision to see what each option was worth.'; return; }
@@ -240,14 +261,12 @@ function showReview(r) {
   const verdict = r.opts[r.chosen].unsure ? 'Not graded: the solver never makes this play here, so it never learned to defend against it.' : r.wrongCards ? `${wrongCards(r)} Gives up about ${bb(r.loss)} bb.` : r.chosen === r.best ? 'Best play.' : !r.loss ? 'Fine: about as good as the best play.' : `Gives up about ${bb(r.loss)} bb.`;
   box.append(el('p', r.loss || r.wrongCards ? 'bad' : 'good', verdict));
   const t = el('table'), h = el('thead'), hr = el('tr'), b = el('tbody');
-  const why = local && r.facts;
-  for (const x of ['Option', 'How often', 'EV from here (bb)', 'vs best', ...(why ? ['Ask the AI'] : [])]) hr.append(el('th', '', x));
+    for (const x of ['Option', 'How often', 'EV from here (bb)', 'vs best']) hr.append(el('th', '', x));
   h.append(hr); t.append(h, b); const top = r.top;
   r.opts.map((o, i) => [o, i]).sort((x, y) => y[0].play - x[0].play || y[0].ev - x[0].ev).forEach(([o, i]) => {
-    const tr = el('tr', i === r.chosen ? 'you' : ''); const keep = r.cards.filter((c, j) => o.keep >> j & 1).map((c) => R[c >> 2]).join('');
+    const tr = el('tr', i === r.chosen ? 'you' : ''); const keep = r.cards.filter((c, j) => o.keep >> j & 1).map(short).join(BADUGI ? ' ' : '');
     const first = el('td', '', o.label + (i === r.chosen ? ' (you)' : '')); if (r.stage & 1 && o.a) first.append(el('div', 'soft', keep ? `keep ${keep}` : 'keep nothing'));
     tr.append(first, el('td', '', `${Math.round(o.play * 100)}%`), el('td', '', signed(Math.abs(o.ev + r.paid) < 0.005 ? 0 : o.ev + r.paid)), el('td', '', i === r.best ? '' : o.close ? 'about even' : o.unsure ? 'untested' : signed(o.ev - top)));
-    if (why) { const td = el('td'); if (!o.close && !o.unsure) { const w = el('button', '', 'Why?'); w.setAttribute('aria-label', `Ask the AI why ${o.label} is worse`); w.onclick = () => askWhy(r, o.label); td.append(w); } tr.append(td); }
     b.append(tr);
   });
   box.append(t);
@@ -255,49 +274,28 @@ function showReview(r) {
   if (r.opts.some((o) => o.unsure)) box.append(el('p', 'soft', 'Untested: the solver never makes that play here and defends badly against it, so its EV looks better than it is.'));
   // The opponent still plays the stored strategy, so say when that disagrees.
   const off = r.opts.filter((o) => !r.rough && !o.close && !o.unsure && o.freq >= 0.2).sort((x, y) => y.freq - x.freq)[0];
-  const answer = r.asked; if (off) box.append(el('p', 'soft', `The solver itself would ${off.label.toLowerCase()} ${Math.round(off.freq * 100)}% of the time here. That is one of its weak spots: it is worth less with your cards.`));
-  if (answer) showAnswer(r);
+  if (off) box.append(el('p', 'soft', `The solver itself would ${off.label.toLowerCase()} ${Math.round(off.freq * 100)}% of the time here. That is one of its weak spots: it is worth less with your cards.`));
 }
-// Answers are kept with the review, so asking twice does not cost twice.
-function showAnswer(r) {
-  if (shown !== r) return;
-  const x = r.asked; $('ai')?.remove(); const box = el('div'); box.id = 'ai'; box.append(el('h3', '', `Why not ${x.option.toLowerCase()}?`));
-  const p = el('p', x.error ? 'bad' : '', x.error || x.text || 'Asking Claude…'); if (!x.text && !x.error) p.classList.add('soft'); p.setAttribute('role', 'status'); p.setAttribute('aria-busy', !x.done); box.append(p);
-  if (x.error) { const b = el('button', '', 'Try again'); b.onclick = () => askWhy(r, x.option); box.append(b); }
-  $('rev').append(box);
-}
-async function askWhy(r, option) {
-  r.answers ??= {}; const old = r.answers[option];
-  if (old && !old.error) { r.asked = old; showAnswer(r); return; }
-  const x = r.asked = r.answers[option] = { option, text: '', error: '', done: false }; const update = () => { if (r.asked === x) showAnswer(r); }; update();
-  try {
-    const res = await fetch('ai', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ facts: r.facts, option }) });
-    if (!res.ok) throw new Error('Restart the trainer to turn on the AI.');
-    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader(); let rest = '';
-    for (;;) {
-      const { done, value } = await reader.read(); if (done) break;
-      const lines = (rest + value).split('\n'); rest = lines.pop();
-      for (const l of lines) { const m = JSON.parse(l); if (m.text) x.text += m.text; if (m.error) x.error = m.error; if (m.done) x.done = true; }
-      update();
-    }
-    if (!x.done && !x.error) x.error = 'The answer stopped early. Try again.';
-  } catch (e) { x.error = e instanceof TypeError ? 'The trainer has stopped. Start it again and retry.' : e.message; }
-  update();
-}
-$('forget').onclick = () => { if (!confirm('Delete every past hand saved in this browser?')) return; hands = []; try { localStorage.removeItem('td27-history'); } catch { /* nothing was kept */ } if (past) closePast(); else draw(); };
-addEventListener('storage', (e) => { if (e.key !== 'td27-history' && e.key !== null) return; const t = past?.t; hands = readHands(); if (past) past = hands.find((h) => h.t === t) ?? past; drawPast(); });
+$('forget').onclick = () => { if (!confirm('Delete every past hand saved in this browser?')) return; hands = []; try { localStorage.removeItem(`${KEY}-history`); } catch { /* nothing was kept */ } if (past) closePast(); else draw(); };
+addEventListener('storage', (e) => { if (e.key !== `${KEY}-history` && e.key !== null) return; const t = past?.t; hands = readHands(); if (past) past = hands.find((h) => h.t === t) ?? past; drawPast(); });
 function theme(t) { document.documentElement.dataset.theme = t; $('theme').textContent = t === 'dark' ? 'Light mode' : 'Dark mode'; }
 theme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
 $('theme').onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; theme(t); try { localStorage.setItem('td27-theme', t); } catch { /* not kept */ } };
 $('retry').onclick = () => { pending = null; thrown.clear(); draw(); };
 $('anyway').onclick = () => { const a = pending; pending = null; act(a, true); };
-const opts = load('td27-options', {});
+if (GAME) { const t = `${THREE ? 'Three-handed ' : ''}${BADUGI ? THREE ? 'badugi' : 'Badugi' : '2-7'} trainer`; document.title = t; $('title').textContent = t; }
+if (THREE) $('seat').replaceChildren(...[['', 'Random'], ['2', 'Button'], ['0', 'Small blind'], ['1', 'Big blind']].map(([v, t]) => { const o = el('option', '', t); o.value = v; return o; }));
+// Only the games whose files are here are offered.
+$('game').value = GAME; $('games').hidden = !GAME;
+for (const o of [...$('game').options]) if (o.value && o.value !== GAME) { o.hidden = o.disabled = true; fetch(`data/${o.value}/manifest.json`, { method: 'HEAD' }).then((r) => { if (r.ok) { o.hidden = o.disabled = false; $('games').hidden = false; } }).catch(() => { /* not here */ }); }
+$('game').onchange = () => { try { localStorage.setItem('td27-game', $('game').value); } catch { return; } location.reload(); };
+const OPTS = THREE ? 'td27-options-three' : 'td27-options', opts = load(OPTS, {}); // seats are numbered differently
 for (const id of ['seat', 'line']) { if ([...$(id).options].some((o) => o.value === opts[id])) $(id).value = opts[id]; }
 if (opts.stopOn === false) $('stopOn').checked = false;
-for (const id of ['seat', 'line', 'stopOn']) $(id).onchange = () => { drawPast(); save('td27-options', { seat: $('seat').value, line: $('line').value, stopOn: $('stopOn').checked }); };
+for (const id of ['seat', 'line', 'stopOn']) $(id).onchange = () => { drawPast(); save(OPTS, { seat: $('seat').value, line: $('line').value, stopOn: $('stopOn').checked }); };
 // The published solve is locked with one shared passphrase. The key is kept, so it is asked once.
 const enter = async (body) => {
-  const r = await call('open', body); if (r.key) save('td27-key', r.key); local = r.open && !r.key;
+  const r = await call('open', body); if (r.key) save('td27-key', r.key);
   $('lock').hidden = r.open; document.querySelector('main').hidden = !r.open;
   if (r.open) deal(); else $('pass').focus();
   return r.open;

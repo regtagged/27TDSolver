@@ -1,6 +1,7 @@
 /**
  * Puts the trainer on GitHub Pages: node trainer/publish.js.
  * The solve is encrypted with the passphrase in solves/passphrase.json, which git ignores.
+ * With --open it is published as it is, and anyone with the link can play.
  * Replaces the whole gh-pages branch each time, so old solves do not pile up there. The
  * locked copy is kept in solves/site, so a change to the page sends only the page.
  *   --to <folder>   only build the site there
@@ -26,6 +27,14 @@ export async function lockUp(from, to, { passphrase, salt }) {
   writeFileSync(join(to, 'manifest.json'), JSON.stringify({ ...m, id, size: parts.reduce((s, x) => s + x.size, 0), parts, lock }));
 }
 
+/** Copies a packed solve as it is, for a site without a passphrase. */
+export function leaveOpen(from, to) {
+  const m = JSON.parse(readFileSync(join(from, 'manifest.json')));
+  try { const old = JSON.parse(readFileSync(join(to, 'manifest.json'))); if (old.id === m.id && !old.lock) return; } catch { /* nothing there yet */ }
+  rmSync(to, { recursive: true, force: true }); mkdirSync(to, { recursive: true });
+  for (const f of ['manifest.json', ...m.parts.map((p) => p.file)]) cpSync(join(from, f), join(to, f));
+}
+
 function secret() {
   let s;
   try { s = JSON.parse(readFileSync(SECRET)); } catch { throw new Error('Set a passphrase first: put {"passphrase": "some words"} in solves/passphrase.json'); }
@@ -35,18 +44,19 @@ function secret() {
   s.saltFor = tidy(s.passphrase); writeFileSync(SECRET, `${JSON.stringify(s, null, 2)}\n`); return s;
 }
 
-async function build(to) {
-  for (const f of ['index.html', 'engine.js', 'worker.js', 'lock.js', 'explain.js']) cpSync(`${root}trainer/${f}`, join(to, f));
-  await lockUp(`${root}solves/web`, join(to, 'data'), secret());
+async function build(to, open) {
+  rmSync(join(to, 'explain.js'), { force: true }); // published before, no longer used
+  for (const f of ['index.html', 'engine.js', 'river.js', 'draw.js', 'badugi.js', 'three.js', 'cell.js', 'turn.js', 'worker.js', 'lock.js']) cpSync(`${root}trainer/${f}`, join(to, f));
+  if (open) leaveOpen(`${root}solves/web`, join(to, 'data')); else await lockUp(`${root}solves/web`, join(to, 'data'), secret());
   writeFileSync(join(to, '.nojekyll'), '');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const only = process.argv[2] === '--to' ? process.argv[3] : null;
-  if (only) { mkdirSync(only, { recursive: true }); await build(only); console.log(`Built in ${only}`); } else {
+  const args = process.argv.slice(2); const open = args.includes('--open'); const only = args.includes('--to') ? args[args.indexOf('--to') + 1] : null;
+  if (only) { mkdirSync(only, { recursive: true }); await build(only, open); console.log(`Built in ${only}`); } else {
     const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
     const to = `${root}solves/site`; mkdirSync(to, { recursive: true });
-    await build(to);
+    await build(to, open);
     if (!existsSync(join(to, '.git'))) git(to, 'init', '-q', '-b', 'gh-pages');
     for (const k of ['user.name', 'user.email']) git(to, 'config', k, git(root, 'config', k));
     git(to, 'config', 'core.autocrlf', 'false');

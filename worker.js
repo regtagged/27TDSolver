@@ -11,6 +11,9 @@ const { min } = Math;
 const GAME = self.location?.search.slice(1) ?? ''; const THREE = GAME.startsWith('three'); const DATA = GAME ? `data/${GAME}` : 'data';
 // A second one of these solves in full what the first plays from the book, while the player thinks.
 const DEEP = self.name === 'deep';
+// A phone closes a page that takes much memory. The solves on the graphics card want over half a gigabyte, so there the bets after the second
+// draw come from the stored solve, the last draw is solved smaller, without the card, and nothing is solved ahead.
+const PHONE = self.name === 'phone';
 let ready = null;
 let d = null;
 let key = null;
@@ -83,7 +86,7 @@ async function load() {
 }
 
 // The games in memory, latest last. One takes 15 to 40 MB, so only a few stay.
-const HELD = GAME ? 4 : 6;
+const HELD = PHONE ? 2 : GAME ? 4 : 6;
 /** Sees that all of `games` are in memory, dropping only others to make room. */
 async function bring(solve, games) {
   await Promise.all(games.map(async (g) => { if (solve.games.has(g)) return; const tell = (got, size) => postMessage({ got, size, piece: true }); solve.addGame(g, await (GAME ? whole(`g${String(g).padStart(THREE ? 3 : 2, '0')}.bin`, tell) : part(1 + g, tell))); }));
@@ -94,7 +97,7 @@ async function bring(solve, games) {
 let crew = null;
 /** Deals out the nine rounds by size, and returns what asks whoever holds each. Null to do it all here. */
 function pool(cells) {
-  const size = min(4, (navigator.hardwareConcurrency || 1) - 1); if (size < 2 || !self.Worker) return null;
+  const size = min(PHONE ? 2 : 4, (navigator.hardwareConcurrency || 1) - 1); if (size < 2 || !self.Worker) return null;
   crew ??= Array.from({ length: size }, () => new Worker(new URL('./cell.js', import.meta.url), { type: 'module' }));
   const load = crew.map(() => 0); const who = []; const cost = cells.map((c) => c.sets[0].n + c.sets[1].n);
   for (const i of cells.map((_, k) => k).sort((a, b) => cost[b] - cost[a])) { const w = load.indexOf(min(...load)); who[i] = w; load[w] += cost[i]; }
@@ -111,6 +114,7 @@ function pool(cells) {
 // The graphics card, where there is one that will do. It also solves the bets before the last draw.
 let card;
 async function graphics() {
+  if (PHONE) return null;
   if (card === undefined) { card = await device(); card?.lost.then(() => { card = null; }); }
   return card;
 }
@@ -130,7 +134,7 @@ async function advance(solve) { d.gpu = await graphics(); for (d.advance(); d.wa
 // The second worker, and which round of which hand it is on or has done.
 let deep; let sent = 0; const asks = new Map(); let rounds = 0; let study = null;
 function second() {
-  if (deep !== undefined || DEEP || !self.Worker) return deep ?? null;
+  if (deep !== undefined || DEEP || PHONE || !self.Worker) return deep ?? null;
   deep = new Worker(new URL(`./worker.js${self.location.search}`, import.meta.url), { type: 'module', name: 'deep' });
   const lost = () => { for (const no of asks.values()) no(null); asks.clear(); deep = null; study = null; };
   deep.onmessage = ({ data }) => { if (data.n === undefined) return; const ok = asks.get(data.n); asks.delete(data.n); ok?.(data.error ? null : data.value); }; deep.onerror = lost; if (key) tell('key', { key }); return deep;

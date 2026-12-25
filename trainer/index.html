@@ -134,7 +134,9 @@ function drawPast() {
   $('past').scrollTop = at; if (had >= 0) $('past').querySelectorAll('button')[had]?.focus({ preventScroll: true });
 }
 
-const worker = new Worker(GAME ? `worker.js?${GAME}` : 'worker.js', { type: 'module' }), waiting = new Map(); let asked = 0;
+// A tablet of Apple's calls itself a Mac.
+const PHONE = /Mobi|Android|iPhone|iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const worker = new Worker(GAME ? `worker.js?${GAME}` : 'worker.js', { type: 'module', name: PHONE ? 'phone' : '' }), waiting = new Map(); let asked = 0;
 worker.onmessage = ({ data }) => {
   if (data.late) { settleReview(data); return; }
   if (data.busy) { $('msg').textContent = data.busy === 5 ? 'The solver is working out the last draw…' : data.busy === 6 ? 'The solver is working out the last bets…' : 'The solver is working out the bets from here…'; return; }

@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Deal, Solve, selfPlay } from '../trainer/engine.js';
 import { Badugi } from '../trainer/badugi.js';
+import { catches } from '../trainer/draw.js';
 
 const dir = fileURLToPath(new URL('../solves/badugi/', import.meta.url)); const skip = !existsSync(`${dir}early.bin`) && 'no packed badugi solve';
 const open = () => new Badugi(new Uint8Array(readFileSync(`${dir}early.bin`)), (g) => new Uint8Array(readFileSync(`${dir}g${String(g).padStart(2, '0')}.bin`)));
@@ -48,4 +49,17 @@ test('whole hands are played, priced and finished', { skip }, () => {
     assert.equal(d.hands[0].length, 4); assert.equal(new Set([...d.hands[0], ...d.hands[1]]).size, 8); if (d.over.how === 'showdown') { const [a, b] = [i & 1, 1 - (i & 1)].map((q) => v.strength[d.cls[q]]); assert.equal(Math.sign(d.over.won), Math.sign(b - a)); }
   }
   assert.ok(v instanceof Solve);
+});
+
+test('the last draw is priced from every card to come, not from a lucky few', { skip }, async () => {
+  for (let i = 1, n = 0; n < 2; i += 1) {
+    v.seed = i * 7919; const d = new Deal(v, i & 1).advance();
+    while (!d.over && d.s.stage < 5) { const o = d.options(); let u = v.rnd(); let a = o[0]; for (const x of o) { if (!(x.freq > 0)) continue; a = x; u -= x.freq; if (u < 0) break; } d.apply(a.a, a.keep); d.advance(); }
+    if (d.over || d.left) continue; await d.lastDraw(); if (!d.last) continue; n += 1; const o = d.options();
+    for (const k of [1, 2]) { v.seed = 5; const a = d.worthOf(k, o[k].keep); v.seed = 99; assert.ok(Math.abs(d.worthOf(k, o[k].keep) - a) < 1e-4); }
+    // Every pair of cards still out there, once.
+    const kept = [...d.hands[d.me]].filter((c, q) => o[2].keep >> q & 1); const seen = []; for (let c = 0; c < 52; c += 1) if (!(c < 26 ? d.lo >> c & 1 : d.hi >> (c - 26) & 1)) seen.push(c);
+    const all = catches(v, { n: 1, live: 0, h: d.hands[d.me], cl: [d.cls[d.me]], lo: [d.lo], hi: [d.hi] }, 2, () => o[2].keep); assert.equal(all.n, seen.length * (seen.length - 1) / 2);
+    assert.equal(new Set(Array.from({ length: all.n }, (_, j) => [...all.h.subarray(j * 4, j * 4 + 4)].join())).size, all.n); for (let j = 0; j < all.n; j += 97) assert.ok(kept.every((c) => all.h.subarray(j * 4, j * 4 + 4).includes(c)));
+  }
 });

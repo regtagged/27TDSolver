@@ -83,7 +83,8 @@ Approximated:
   uses the 1,024.
 - **Old draw counts are remembered coarsely** ("4 or more", "3 or more", ...).
   In `tdn` some are forgotten; `--recall` sets it.
-- Four cards of one suit are not told apart from four that are not.
+- Four cards of one suit are not told apart from four that are not. In the trainer and in `attack.cpp`, the card thrown from a
+  pair is the one that breaks up the flush draw.
 - Opens are raise-or-fold. `td27 --limp` allows limping.
 
 ## Reading the accuracy check
@@ -131,3 +132,60 @@ ignores. Change it there and publish again.
 hand when a decision is priced. The average strategy cannot do that: it has never
 practised what follows an action it does not take. `test/trainer.test.js` checks the
 trainer against the solve.
+
+## Late rounds as formulas
+
+The trainer can play the bets after the second draw, the last draw and the last bets without solving them on the spot.
+`bake.cpp` solves each spot self-play meets, with the cards both sides have thrown, and saves how a sample of hands plays and what
+each choice is worth. `node gpu/bake-check.mjs x.bake` checks that the money balances. `fitted.cpp` turns those into formulas of a few
+kilobytes a spot, which `trainer/book.js` reads from `solves/book/`. `blocks.cpp`, `dict.cpp`, `turn-formula.cpp` and
+`draw-formula.cpp` are the tests the formulas came from; `spots.cpp` counts how many spots there are.
+
+## Scoring the late rounds as the trainer plays them
+
+`late.mjs` runs the trainer's own solver on spots from self-play, in any of the four games, and has a player who knows every card it
+has held attack the result. It runs on a computer with an NVIDIA card and node: `card.cu` does there what the shaders of
+`trainer/turn.js` do in a browser, and `card.mjs` lets that file use it unchanged. A shader changed in one has to be changed in the other.
+
+    nvcc -O3 -std=c++17 -arch=sm_86 -o gpu/card gpu/card.cu
+    node gpu/card-check.mjs solves/web seven
+    node gpu/late.mjs solves/web seven 6 60 1 js4000x60 40000x150 > a.txt
+    node gpu/late.mjs sum "last bets" a.txt b.txt
+
+The stage is 4 for the bets after the second draw and all after, 5 for the last draw on, 6 for the last bets. `js` is the processor's
+version of the last bets. Letters after a setting such as `24000x150` (hands a side, passes) change how it counts: `e15` counts hand
+against hand every 15 passes, `s8192` with about that many hands a cell, and `r50` keeps half of the last count each time.
+
+The solver prices hands with shared cards by a shortcut: it multiplies the odds card by card. Every few passes it also counts hand
+against hand on a sample, and adds the difference to the passes between. Lines marked `exact` score the result by a full count, and are
+the ones to quote; the plain line uses the shortcut for the score too. A solve takes 0.5 to 5 GB of the card's memory, so run only as many at once as fit: one that runs out stops and
+its spots are lost. `live-score.cpp` is an older version for heads-up 2-7 on the processor alone.
+
+At stage 4 the trainer keeps only the bets before the last draw and solves the rest again, so score those alone: `REF=24000x200e15s8192r50`
+in the environment solves the spot once for long, and gives every other setting that solve's last draw and last bets (`bets` in the output).
+
+What the trainer uses, as `[while the player waits, solving ahead]` in `trainer/engine.js`: bets after the second draw 60 or 120 passes,
+last draw 90 or 150, last bets 150. Scored on 25 December 2026, bb/100 a seat given up
+on real cards over all hands dealt (2 to 7 spots each, so rough):
+
+| | bets after the second draw: stored, waiting, ahead | last draw on: stored, waiting, ahead |
+| --- | --- | --- |
+| 2-7 heads-up | 6.4, 1.3, 0.70 | 4.0, 0.93, 0.78 |
+| badugi heads-up | 58 (one odd spot), 2.3, 1.0 | 23.1, 0.75, 0.61 |
+| 2-7 three-handed | 12.3, 0.77, 0.29 | 5.5, 0.42, 0.29 |
+| badugi three-handed | 36.4, 1.14, 0.17 | 7.5, 0.23, 0.19 |
+
+"Stored" in the first group includes the later rounds too. The figure depends on how often a hand gets there, which a few spots cannot
+tell: give the percentage as `GETS`. Over 150 to 250 dealt hands it was 74, 86, 42 and 45 for the bets after the second draw, and 61, 70,
+36 and 37 from the last draw on, in the order above.
+
+`k5p2` works on betting lines under 5 in 1,000 only every second pass. It saves 10 to 30% of the time and costs accuracy, most of
+all where the stored strategy is poor and a line only looks rare, so the trainer does not use it.
+
+For the rounds before those, `attack.cpp` with `UNTIL=4` in the environment attacks only up to the second draw. `CROWD` sets how many hands
+the other side is tracked by (12,000 unless given). `WHY=file` writes down each choice that gained. The number of deals must be a power of two.
+
+`tune.cpp` moves the choices before the bets after the second draw towards what wins on real cards, and writes them to a file that
+`EARLY=file` makes `attack.cpp` and `shrink.cpp` play. Its own estimate of the gain is not a score: attack the result on the same deals as
+before. Two tries on 25 December 2026, the last step (0.91 +- 0.08 bb/100) and the average over the steps (0.84 +-
+0.06), were no better than the table as solved (0.78 +- 0.07), so it is not in use.

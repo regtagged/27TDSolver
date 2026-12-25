@@ -46,7 +46,7 @@ function secret() {
 
 async function build(to, open) {
   rmSync(join(to, 'explain.js'), { force: true }); // published before, no longer used
-  for (const f of ['index.html', 'engine.js', 'river.js', 'draw.js', 'badugi.js', 'three.js', 'cell.js', 'turn.js', 'worker.js', 'lock.js']) cpSync(`${root}trainer/${f}`, join(to, f));
+  for (const f of ['index.html', 'engine.js', 'river.js', 'draw.js', 'badugi.js', 'three.js', 'cell.js', 'book.js', 'ranks.js', 'turn.js', 'worker.js', 'lock.js']) cpSync(`${root}trainer/${f}`, join(to, f));
   if (open) leaveOpen(`${root}solves/web`, join(to, 'data')); else await lockUp(`${root}solves/web`, join(to, 'data'), secret());
   writeFileSync(join(to, '.nojekyll'), '');
 }

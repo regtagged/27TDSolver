@@ -36,7 +36,7 @@ function made() {
 test('three-handed hands play out, and the money adds up', { skip }, () => {
   const v = made(); const ends = { fold: 0, showdown: 0, three: 0 }; let pairs = 0;
   assert.equal(v.tree.roots.length, 10);
-  for (let k = 0; k < 60; k += 1) {
+  for (let k = 0; k < 60 || (k < 400 && !(ends.fold && ends.showdown && pairs > 10)); k += 1) { // one run of 60 in eleven has too few of a kind
     const d = new Deal3(v, k % 3).advance(); let n = 0;
     while (!d.over && n < 40) { const o = d.options(); assert.ok(o.length > 1 && Math.abs(o.reduce((z, x) => z + x.freq, 0) - 1) < 1e-6); const f = d.facing(); assert.ok(f.pot > 0); const x = o[(Math.random() * o.length) | 0]; d.apply(x.a, x.keep); d.advance(); n += 1; }
     assert.ok(d.over); ends[d.over.how] += 1;
@@ -53,4 +53,29 @@ test('a play is graded before the draw and after it', { skip }, () => {
   const v = made(); let before = 0; let after = 0;
   for (let k = 0; k < 30 && !(before > 3 && after > 3); k += 1) { const d = new Deal3(v, k % 3).advance(); for (let n = 0; !d.over && n < 8; n += 1) { const o = d.options(); const x = o.find((y) => y.a === 1) ?? o.at(-1); const { stage } = d.s; if (stage < 4) { const r = d.grade(x.a, x.keep, 0.25, 10000); assert.ok(r.opts.every((y) => Number.isFinite(y.ev))); if (stage) after += 1; else before += 1; } d.apply(x.a, x.keep); d.advance(); } }
   assert.ok(before > 3 && after > 3);
+});
+
+const real = ['three-seven', 'three-badugi'].map((x) => [x, fileURLToPath(new URL(`../solves/${x}/`, import.meta.url))]);
+for (const [name, dir] of real) test(`standing pat with a hand the solve never pats is priced on real cards: ${name}`, { skip: !existsSync(`${dir}manifest.json`) }, () => {
+  const f = (x) => new Uint8Array(readFileSync(dir + x)); const v = new Three[name.slice(6)](JSON.parse(readFileSync(`${dir}tree.json`)), f('early.bin'), (g) => f(`g${String(g).padStart(3, '0')}.bin`));
+  let doubted = 0; let pat = 0; const until = Date.now() + 40000;
+  for (let k = 0; Date.now() < until && doubted < 12; k += 1) {
+    const d = new Deal3(v, k % 3).advance(); const go = () => { let u = Math.random(); const o = d.options(); let x = o.at(-1); for (const y of o) { u -= y.freq; if (u < 0) { x = y; break; } } d.apply(x.a, x.keep); d.advance(); };
+    while (!d.over && d.s.stage < 1) go(); if (d.over || d.s.stage !== 1) continue; const { main, odd } = d.inner.doubts(1); if (!odd.includes(0)) continue;
+    const m = d.options().find((x) => x.a === main); const r = d.grade(m.a, m.keep, 0.25); doubted += 1; pat += Number(r.opts[r.best].a === 0);
+  }
+  console.log(`${name}: ${doubted} such hands, standing pat still advised with ${pat}`); assert.ok(pat <= 1 + doubted / 4, `${pat} of ${doubted}`);
+});
+
+test('a hand can be handed to another worker and back at any point', { skip }, () => {
+  const v = made(); const other = made(); let pairs = 0; const same = (x) => x.options().map(({ a, label, keep }) => [a, label, keep]); // how often each is played is sampled anew at the last bets
+ 
+  for (let k = 0; k < 40; k += 1) {
+    let d = new Deal3(v, k % 3).advance();
+    while (!d.over) {
+      const was = d; d = Deal3.unpack(v, structuredClone(d.pack())); assert.ok(d.me === was.me && d.v === v); assert.deepEqual([d.s, d.log, d.hands, d.versus, same(d)], [was.s, was.log, was.hands, was.versus, same(was)]);
+      const o = d.options(); const x = o[(Math.random() * o.length) | 0]; const e = Deal3.unpack(other, structuredClone(d.pack())); e.quit = () => false; e.apply(x.a, x.keep); e.advance(); d = Deal3.unpack(v, structuredClone(e.pack())); pairs += d.versus >= 0; assert.equal(new Set(d.hands.flatMap((h) => [...h])).size, 12);
+    }
+  }
+  assert.ok(pairs > 10);
 });

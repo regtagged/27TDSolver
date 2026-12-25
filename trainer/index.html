@@ -107,7 +107,7 @@ resetStats.onclick = () => { if (!confirm('Set your session stats back to zero?'
 // Finished hands stay in this browser, newest first. `past` is the one being looked at.
 const HANDS = 200; let past = null, before = null, dealt = null, kept = true;
 let hands = readHands();
-function readHands() { const x = load(`${KEY}-history`, []); return Array.isArray(x) ? x.filter((h) => h?.g?.over && Array.isArray(h.g.log) && Array.isArray(h.reviews)).map((h) => ({ ...h, reviews: h.reviews.map(({ facts, ...r }) => r) })) : []; } // facts: left by a feature since removed, and big
+function readHands() { const x = load(`${KEY}-history`, []); return Array.isArray(x) ? x.filter((h) => h?.g?.over && Array.isArray(h.g.log) && Array.isArray(h.reviews)).map((h) => ({ ...h, reviews: h.reviews.map(({ facts, late, ...r }) => r) })) : []; } // facts: left by a feature since removed, and big
 function remember() {
   const { seat, stage, cards, theirs, versus, pot, over, log } = g;
   const h = { t: Date.now(), dealt, g: { seat, stage, cards, theirs, versus, pot, over, log }, reviews: reviews.map(({ open, ...r }) => r) };
@@ -135,7 +135,8 @@ function drawPast() {
 
 const worker = new Worker(GAME ? `worker.js?${GAME}` : 'worker.js', { type: 'module' }), waiting = new Map(); let asked = 0;
 worker.onmessage = ({ data }) => {
-  if (data.busy) { $('msg').textContent = data.busy === 4 ? 'The solver is working out the bets from here…' : 'The solver is working out the last draw…'; return; }
+  if (data.late) { settleReview(data); return; }
+  if (data.busy) { $('msg').textContent = data.busy === 5 ? 'The solver is working out the last draw…' : data.busy === 6 ? 'The solver is working out the last bets…' : 'The solver is working out the bets from here…'; return; }
   if (data.size) {
     const mb = (x) => (x / 1e6).toFixed(1);
     if (data.piece) $('msg').textContent = `Loading this line, ${mb(data.got)} of ${mb(data.size)} MB…`;
@@ -160,6 +161,14 @@ function drawGone(g) {
   $('gone').hidden = !g; $('showGone').disabled = !sides.length; $('showGone').textContent = showGone ? 'Hide discards' : 'Show discards'; $('showGone').setAttribute('aria-expanded', showGone);
   $('goneList').hidden = !showGone || !sides.length;
   $('goneList').replaceChildren(...(showGone ? sides : []).map(([title, draws]) => { const d = el('div'); d.append(el('span', 'soft', title), ...draws.map((e) => { const x = el('div', 'gone'); x.setAttribute('role', 'img'); x.setAttribute('aria-label', `${STAGE[e.stage]}: ${e.thrown.map((c) => `${R[c >> 2]} of ${SN[c & 3]}`).join(', ')}`); x.title = STAGE[e.stage]; x.append(...e.thrown.map((c) => { const k = cardEl(c); k.classList.add('tiny'); return k; })); return x; })); return d; }));
+}
+// A quick grade is put right once the full solve of that round, which runs in the background, is done.
+function settleReview({ late, review }) {
+  // A finished hand has a copy of its own in the history.
+  const all = [...new Set([...reviews, ...hands.flatMap((h) => h.reviews)])].filter((r) => r.late === late); if (!all.length) return; const old = all[0]; const was = { loss: old.loss, rough: old.rough, bad: blunder(old) };
+  for (const x of all) { delete x.late; if (review) { delete x.quick; Object.assign(x, review); } }
+  if (review) { if (!was.rough) { stats.made -= 1; stats.lost -= was.loss; } if (!old.rough) { stats.made += 1; stats.lost += old.loss; } stats.blunders += Number(blunder(old)) - Number(was.bad); save(`${KEY}-stats`, stats); }
+  if (g?.over && hands.length) save(`${KEY}-history`, hands); if (all.includes(shown)) showReview(shown); if (!busy) draw();
 }
 const deal = () => run(async () => {
   const seat = $('seat').value; g = await call('new', { seat: seat === '' ? null : Number(seat) });
@@ -270,6 +279,7 @@ function showReview(r) {
     b.append(tr);
   });
   box.append(t);
+  if (r.late) box.append(el('p', 'soft', 'Quick grade. The full solve is still running, and these numbers will update when it is done.'));
   if (r.rough) box.append(el('p', 'soft', 'This line is so rare that the solver has had little practice in it, so these numbers are rough and are not counted.'));
   if (r.opts.some((o) => o.unsure)) box.append(el('p', 'soft', 'Untested: the solver never makes that play here and defends badly against it, so its EV looks better than it is.'));
   // The opponent still plays the stored strategy, so say when that disagrees.

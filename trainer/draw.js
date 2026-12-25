@@ -9,35 +9,64 @@
  * often each hand draws, and what that was worth. It starts from the stored strategy, which knows
  * all but the discards, and so needs few passes. gpu/lastdraw.cpp scores this method on real cards.
  */
+import { Shapes } from './ranks.js';
 const NO = -99; const ORDER = [0, 1, 2, 6, 3, 7, 4, 8, 5, 9]; const G = 200;
 export const DRAWS = 3;
 const popcount = (x) => { let n = 0; for (; x; x &= x - 1) n += 1; return n; };
 
+/** Strength of each hand that keeping two cards of four can make, by the two new cards [c * 52 + d, c < d]. Worked out once for each pair kept. */
+function pairs(v, a, b) {
+  const made = v.pairs ??= new Map(); const key = a < b ? a * 52 + b : b * 52 + a; let t = made.get(key); if (t) return t;
+  t = new Uint16Array(2704); const h = new Uint8Array(4); for (let c = 0; c < 52; c += 1) for (let d = c + 1; d < 52; d += 1) if (c !== a && c !== b && d !== a && d !== b) { h[0] = a; h[1] = b; h[2] = c; h[3] = d; t[c * 52 + d] = v.strength[v.classify(h, 0)]; }
+  made.set(key, t); return t;
+}
+
 /**
  * What one side's hands become after throwing `k` cards. hands: { n, live, h, cl, lo, hi }, h the
  * cards of each. The first `live` are the range; the rest learn beside it, and from `rich` on (or from `live`) catch every card there is.
+ * A hand on its own is there to be priced: it catches every pair of cards as well, and 3,000 draws if it throws more.
  */
 export function catches(v, hands, k, keepOf, each = 3) {
-  const { n, live } = hands; const off = [0]; const own = []; const cl = []; const h = []; const lo = []; const hi = []; const seen = []; const z = v.size; const one = new Uint8Array(z);
+  const { n, live } = hands; const off = [0]; const own = []; const cl = []; const h = []; const lo = []; const hi = []; const seen = []; const odds = []; const z = v.size; const byRank = k === 2 && z === 5 && v.keep && n > 1 ? v.shapes ??= new Shapes(v) : null; const byCard = k === 2 && z === 4 && n > 1; const left = new Int32Array(13); const one = new Uint8Array(z); const free = new Uint8Array(52);
   const add = (i, c, a, b, from) => { for (let q = 0; q < z; q += 1) h.push(from[q]); own.push(i); cl.push(c); lo.push(a); hi.push(b); };
   for (let i = 0; i < n; i += 1) {
     const a = hands.lo[i]; const b = hands.hi[i];
-    if (!k) { add(i, hands.cl[i], a, b, hands.h.subarray(i * z, i * z + z)); seen.push([hands.cl[i]]); off.push(own.length); continue; }
+    if (!k) { add(i, hands.cl[i], a, b, hands.h.subarray(i * z, i * z + z)); seen.push([v.strength[hands.cl[i]]]); off.push(own.length); continue; }
     const src = hands.h.subarray(i * z, i * z + z); const was = hands.cl[i]; const keep = keepOf(was, k, src); const got = []; const many = i < (hands.rich ?? live) ? each : k === 1 ? 52 : 80;
     if (k === 1) {
       const held = [...src].filter((c, q) => keep >> q & 1); const can = []; const base = v.threw(src, 0, keep, was);
-      for (let c = 0; c < 52; c += 1) if (!(c < 26 ? a >> c & 1 : b >> (c - 26) & 1)) { for (let q = 0; q < z - 1; q += 1) one[q] = held[q]; one[z - 1] = c; const x = v.classify(one, 0, base); got.push(x); can.push([c, x]); }
+      for (let c = 0; c < 52; c += 1) if (!(c < 26 ? a >> c & 1 : b >> (c - 26) & 1)) { for (let q = 0; q < z - 1; q += 1) one[q] = held[q]; one[z - 1] = c; const x = v.classify(one, 0, base); got.push(v.strength[x]); can.push([c, x]); }
       const got5 = (c) => [...held, c];
       for (let e = 0; e < Math.min(many, can.length); e += 1) { const j = e + Math.floor(Math.random() * (can.length - e)); [can[e], can[j]] = [can[j], can[e]]; const [c, x] = can[e]; add(i, x, c < 26 ? a | 1 << c : a, c < 26 ? b : b | 1 << (c - 26), got5(c)); }
-    } else for (let e = 0; e < 100; e += 1) { one.set(src); v.lo = a; v.hi = b; const x = v.redraw(one, 0, keep, was); got.push(x); if (e < many) add(i, x, v.lo, v.hi, one); }
+    } else {
+      // Every pair of new cards counts: from 100 of them a hand's worth was out by most of a big blind.
+      const two = popcount(keep) === z - 2; let m = 0; for (let c = 0; c < 52; c += 1) if (!(c < 26 ? a >> c & 1 : b >> (c - 26) & 1)) { free[m] = c; m += 1; }
+      if (n === 1 && two) {
+        const held = [...src].filter((c, q) => keep >> q & 1); const base = v.threw(src, 0, keep, was);
+        for (let c = 0; c < m; c += 1) for (let d = c + 1; d < m; d += 1) { const x = free[c]; const y = free[d]; one.set(held); one[z - 2] = x; one[z - 1] = y; const q = v.classify(one, 0, base); got.push(v.strength[q]); add(i, q, (x < 26 ? a | 1 << x : a) | (y < 26 ? 1 << y : 0), (x < 26 ? b : b | 1 << (x - 26)) | (y < 26 ? 0 : 1 << (y - 26)), one); }
+        seen.push(got); off.push(own.length); continue;
+      }
+      const exact = byCard && two; const draws = n === 1 ? 3000 : byRank || exact ? many : 100;
+      for (let e = 0; e < draws; e += 1) { one.set(src); v.lo = a; v.hi = b; const x = v.redraw(one, 0, keep, was); if (!byRank && !exact) got.push(v.strength[x]); if (e < many || n === 1) add(i, x, v.lo, v.hi, one); }
+      const kept = byRank ? [...src].filter((c, q) => keep >> q & 1) : [];
+      if (byRank && kept.length === 3 && kept.every((c) => (c & 3) === (kept[0] & 3))) { // a flush can come: card by card
+        const can = []; for (let c = 0; c < 52; c += 1) if (!(c < 26 ? a >> c & 1 : b >> (c - 26) & 1)) can.push(c); for (let c = 0; c < can.length; c += 1) for (let d = c + 1; d < can.length; d += 1) { one.set(kept); one[3] = can[c]; one[4] = can[d]; got.push(v.strength[v.classify(one, 0)]); }
+      } else if (byRank) { const all = Shapes.left(a, b, left); const p = []; for (let c = 0, q = 91 * was; c < 13; c += 1) for (let d = c; d < 13; d += 1, q += 1) { const m = c === d ? left[c] * (left[c] - 1) / 2 : left[c] * left[d]; if (m && byRank.two[q] !== 65535) { got.push(byRank.two[q]); p.push(m); } } const y = p.reduce((s, x) => s + x, 0) || all; odds[i] = p.map((x) => x / y); }
+    }
     seen.push(got); off.push(own.length);
   }
+  // Calls each(strength, chance) for all hand i can become. Keeping two cards of four that is some 900 hands, so they are gone through again and not kept.
+  const all = (i, each) => {
+    const got = seen[i]; if (got.length) { for (let e = 0; e < got.length; e += 1) each(got[e], odds[i] ? odds[i][e] : 1 / got.length); return; }
+    const src = hands.h.subarray(i * z, i * z + z); const [x, y] = [...src].filter((c, q) => keepOf(hands.cl[i], k, src) >> q & 1); const t = pairs(v, x, y); const a = hands.lo[i]; const b = hands.hi[i];
+    let m = 0; for (let c = 0; c < 52; c += 1) if (!(c < 26 ? a >> c & 1 : b >> (c - 26) & 1)) { free[m] = c; m += 1; } const p = 2 / (m * (m - 1)); for (let c = 0; c < m; c += 1) { const row = free[c] * 52; for (let d = c + 1; d < m; d += 1) each(t[row + free[d]], p); }
+  };
   const m = own.length; const from = new Uint32Array(m + 1); for (let j = 0; j < m; j += 1) from[j + 1] = from[j] + popcount(lo[j]) + popcount(hi[j]);
   const cards = new Uint8Array(from[m]); let at = 0; for (let j = 0; j < m; j += 1) { for (let x = lo[j]; x; x &= x - 1) { cards[at] = 31 - Math.clz32(x & -x); at += 1; } for (let x = hi[j]; x; x &= x - 1) { cards[at] = 57 - Math.clz32(x & -x); at += 1; } }
   // Slices of equal weight by strength, over all the range can become. Equal hands share one.
-  const top = v.strength.reduce((x, y) => Math.max(x, y), 0) + 1; const w = new Float64Array(top); for (let i = 0; i < live; i += 1) for (const x of seen[i]) w[v.strength[x]] += 1 / seen[i].length;
+  const top = v.strength.reduce((x, y) => Math.max(x, y), 0) + 1; const w = new Float64Array(top); for (let i = 0; i < live; i += 1) all(i, (x, p) => { w[x] += p; });
   const cut = new Uint8Array(top); let sum = 0; for (let x = 0; x < top; x += 1) { cut[x] = Math.min(G - 1, Math.floor((sum + w[x] / 2) * G / live)); sum += w[x]; }
-  const doff = [0]; const ds = []; const dp = []; const t = new Float64Array(G); for (const got of seen) { for (const x of got) t[cut[v.strength[x]]] += 1 / got.length; for (const x of got) { const s = cut[v.strength[x]]; if (t[s]) { ds.push(s); dp.push(t[s]); t[s] = 0; } } doff.push(ds.length); }
+  const doff = [0]; const ds = []; const dp = []; const t = new Float64Array(G); for (let i = 0; i < n; i += 1) { all(i, (x, p) => { t[cut[x]] += p; }); for (let s = 0; s < G; s += 1) if (t[s]) { ds.push(s); dp.push(t[s]); t[s] = 0; } doff.push(ds.length); }
   return { hands: n, live, n: m, off: Uint32Array.from(off), own: Uint32Array.from(own), cl: Uint16Array.from(cl), h: Uint8Array.from(h), lo: Int32Array.from(lo), hi: Int32Array.from(hi), str: Uint16Array.from(cl, (x) => v.strength[x]), cut, slice: Uint8Array.from(cl, (x) => cut[v.strength[x]]), from, cards, doff: Uint32Array.from(doff), ds: Uint8Array.from(ds), dp: Float32Array.from(dp) };
 }
 

@@ -79,20 +79,21 @@ test('throwing away a made seven is a blunder, standing pat is not', opt, () => 
 test('early mistakes are priced whichever option is chosen, and 0.01 is finer than the rest', opt, () => {
   // Folding this on the button gives up about 1.5 bb. It was once called even, being under 2.
   const d = new Deal(solve, 1, cards('2s 2h 3d 4c As')); const fold = d.grade(0, 0, 0.25); assert.ok(fold.loss > 1 && fold.loss < 2, `${fold.loss}`); assert.equal(fold.opts[fold.chosen].close, false);
-  let early = 0; let fine = 0;
+  let early = 0; let fine = 0; let doubted = 0;
   for (let i = 0; i < 150; i += 1) {
     const e = new Deal(solve, i & 1).advance();
     while (!e.over && e.s.stage < 2) {
       const o = e.options();
       for (const x of o) {
         const r = e.grade(x.a, x.keep, 0.25); const q = e.grade(x.a, x.keep, 0.01); if (r.thin || r.opts[r.chosen].unsure) continue;
+        if (e.doubts(x.a).odd.length) { doubted += 1; assert.ok(Math.abs(r.opts[r.chosen].ev - q.opts[q.chosen].ev) < 0.05 + 5 * (r.se + q.se), `${x.label}: ${r.opts[r.chosen].ev} and ${q.opts[q.chosen].ev}, +- ${r.se} ${q.se}`); continue; } // played out, so it differs a little each time
         const by = Math.max(...r.opts.filter((y) => !y.unsure).map((y) => y.ev)) - r.opts[r.chosen].ev; assert.equal(r.loss > 0, by > 0.05, `${x.label} ${by}`); early += r.loss > 0;
         if (r.loss) assert.ok(Math.abs(q.loss - r.loss) < 1e-9); else if (q.loss) { fine += 1; assert.ok(q.loss > 0.01 && x.freq < 0.1); }
       }
       const p = o.reduce((m, x) => (x.freq > m.freq ? x : m)); e.apply(p.a, p.keep); e.advance();
     }
   }
-  console.log(`${early} early mistakes, ${fine} more found at 0.01`); assert.ok(early > 200 && fine > 0);
+  console.log(`${early} early mistakes, ${fine} more found at 0.01, ${doubted} played out`); assert.ok(early > 200 && fine > 0);
 });
 
 for (const seat of [0, 1]) test(`only plays of about equal worth are mixed, and the best is played most: seat ${seat}`, opt, () => {
@@ -171,4 +172,13 @@ test('the opponent skips lines it hardly takes, and leaving the solve is noticed
   const d = new Deal(solve, 1, cards('2s 3h 4d 5c 7s')); assert.equal(d.rough, false);
   do { d.s.stage || d.apply(2, 0); d.advance(); } while (!d.over && d.s.stage === 0);
   if (!d.over) { assert.equal(d.rough, false); d.apply(5, 0); d.advance(); if (!d.over) { assert.equal(d.rough, true); assert.equal(d.grade(1, 31).rough, true); } }
+});
+
+test('of a pair it keeps the card that leaves no flush draw', opt, () => {
+  const S = 'shdc'; const cards = (t) => Uint8Array.from(t.split(' ').map((x) => '23456789TJQKA'.indexOf(x[0]) * 4 + S.indexOf(x[1])).sort((a, b) => a - b)); let swapped = 0;
+  for (const t of ['2s 2h 4s 6s 8s', '2h 2s 4s 6s 8s', '3d 4d 6d 8d 8c', '3d 4d 6d 8c 8d']) {
+    const h = cards(t); const cls = solve.classify(h, 0); const ranks = (m) => [...h].filter((c, i) => m >> i & 1).map((c) => c >> 2).join();
+    for (const stage of [1, 3, 5]) { const m = solve.keepFor(stage, cls, 1, h, 0); const plain = solve.keepFor(stage, cls, 1); assert.equal(ranks(m), ranks(plain)); if (new Set(ranks(m).split(',')).size < 4) continue; assert.ok(!solve.oneSuit(h, m), `${t} at ${stage}`); if (m !== plain) { swapped += 1; assert.ok(!solve.alike(h, m, plain)); } }
+  }
+  assert.ok(swapped > 0); const free = cards('2s 2h 4d 6s 8s'); assert.equal(solve.keepFor(1, solve.classify(free, 0), 1, free, 0), solve.keepFor(1, solve.classify(free, 0), 1)); // nothing to avoid: the table's own choice
 });

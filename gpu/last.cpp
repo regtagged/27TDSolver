@@ -69,7 +69,10 @@ static void classify(Hand &h) {
   h.cls = cid[at + (fl ? 6188 : 0)];
 }
 static int fresh(u64 &gone, u64 dead, Rng &r) { int c; do c = r.below(52); while ((gone | dead) >> c & 1); gone |= 1ull << c; return c; }
-static void draw(Hand &h, int d, int k, u64 dead, Rng &r) { if (!k) return; int m = keepT[(d * NC + h.cls) * 6 + k]; for (int i = 0; i < 5; i++) if (!(m >> i & 1)) h.c[i] = fresh(h.gone, dead, r); classify(h); }
+// Which cards to keep when drawing k at draw d. The table knows ranks only: of a pair, never keep the one that leaves three or four of a single suit.
+static int keepOf(const Hand &h, int d, int k) { const int m = keepT[(d * NC + h.cls) * 6 + k]; if (k < 1 || k > 2) return m; int suit = -1; for (int i = 0; i < 5; i++) if (m >> i & 1) { if (suit >= 0 && (h.c[i] & 3) != suit) return m; suit = h.c[i] & 3; }
+  for (int i = 0; i < 5; i++) if (m >> i & 1) for (int j = 0; j < 5; j++) if (!(m >> j & 1) && h.c[j] / 4 == h.c[i] / 4) return m ^ (1 << i | 1 << j); return m; }
+static void draw(Hand &h, int d, int k, u64 dead, Rng &r) { if (!k) return; int m = keepOf(h, d, k); for (int i = 0; i < 5; i++) if (!(m >> i & 1)) h.c[i] = fresh(h.gone, dead, r); classify(h); }
 static int actionsAt(int st) { return st & 1 ? 6 : 3; }
 static u64 slot(const Pub &s, int st, int node, int cls) { u64 i;
   switch (st) {
@@ -96,7 +99,11 @@ static u64 fullSpot(const Pub &s, int st) { switch (st) { case 0: return 0; case
 static const uint8_t *lateP = nullptr;
 static u64 lateOff(int st) { const u64 n[STAGES] = { 0, 0, 26ull * NC, 45ull * 6 * NC, 144ull * 26 * NC, 5184ull * 6 * NC, 11664ull * 26 * FB }; u64 z = 0; for (int i = 0; i < st; i++) z += n[i]; return z; }
 static u64 lateSpot(const Pub &s, int st, int node) { int k = node - 1, i4 = s.r1 * 16 + s.d2, i5 = i4 * 9 + s.r2; switch (st) { case 2: return 0; case 3: return node ? 9 + s.r1 * 4 + std::min(k, 3) : s.r1; case 4: return i4; case 5: return node ? 1296 + i5 * 3 + std::min(k, 2) : i5; default: return i5 * 9 + s.d3; } }
+// tune.cpp's correction of rounds 1 to 3 (the first draw to the second), six floats a hand class.
+static const float *earlyP = nullptr; static const int ESPOTS = 18 + 750 + 3375;
+static int earlySpot(const Pub &s, int st, int node) { return st == 1 ? s.pre * 6 + std::min(node, 5) : st == 2 ? 18 + (s.pre * 25 + s.d1) * 10 + node : 768 + (s.pre * 25 + s.d1) * 45 + (node ? 9 + s.r1 * 4 + std::min(node - 1, 3) : s.r1); }
 static void strategy(const Pub &s, int st, int node, int cls, float *p) {
+  if (earlyP && !OLD && st > 0 && st < 4) { const float *t = earlyP + ((size_t)earlySpot(s, st, node) * NC + cls) * 6; for (int a = 0; a < (st & 1 ? 6 : 3); a++) p[a] = t[a]; return; }
   if (lateP && !OLD && st > 1) { const int W = st == 6 ? FB : NC, h = st == 6 ? fullB[cls] : cls, n = st & 1 ? 6 : 3; const uint8_t *t = lateP + (u64)(s.pre * 25 + s.d1) * lateOff(7) + lateOff(st) + lateSpot(s, st, node) * (st & 1 ? 6 : FROWS) * W; float z = 0;
     for (int a = 0; a < n; a++) { int row = st & 1 ? a : FROW[node][a]; p[a] = row < 0 ? 0 : t[(u64)row * W + h]; z += p[a]; } if (z > 0) { for (int a = 0; a < n; a++) p[a] /= z; return; } }
   if (fullP && !OLD) { int W = st == 6 ? FB : NC, h = st == 6 ? fullB[cls] : cls, n = st & 1 ? 6 : 3; u64 at = fullSpot(s, st); if (st & 1) at += node ? 1 + std::min(node - 1, st == 1 ? 4 : st == 3 ? 3 : 2) : 0;
@@ -393,6 +400,7 @@ static bool loadOne(const std::string &abs, const std::string &load) {
 }
 // "a.bin+b.late" is a strategy and its unmerged late streets.
 static bool loadAll(const std::string &abs, const std::string &load) {
+  if (const char *e = getenv("EARLY")) { static std::vector<float> t; if (!loadOne(abs, "")) return false; t.resize((size_t)ESPOTS * NC * 6); FILE *f = fopen(e, "rb"); if (!f || fread(t.data(), 4, t.size(), f) != t.size()) { fprintf(stderr, "cannot read %s\n", e); return false; } fclose(f); earlyP = t.data(); }
   size_t at = load.find('+'); if (!loadOne(abs, load.substr(0, at))) return false; if (at == std::string::npos) return true; std::string x = load.substr(at + 1); int fd = open(x.c_str(), O_RDONLY); struct stat sb; if (!fullP || fd < 0 || fstat(fd, &sb) || (u64)sb.st_size != 75 * lateOff(7)) { fprintf(stderr, "%s does not go with this strategy\n", x.c_str()); return false; }
   const void *m = mmap(nullptr, sb.st_size, PROT_READ, MAP_SHARED, fd, 0); if (m == MAP_FAILED) return false; lateP = (const uint8_t *)m; return true; }
 #ifndef LAST_LIBRARY   // deep.cu includes this file for its ranges, tables and tests

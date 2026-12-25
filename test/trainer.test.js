@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { Solve, Deal, selfPlay } from '../trainer/engine.js';
+import { Solve, Deal, drills, selfPlay } from '../trainer/engine.js';
 import { unpack } from '../trainer/pack.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -181,4 +181,16 @@ test('of a pair it keeps the card that leaves no flush draw', opt, () => {
     for (const stage of [1, 3, 5]) { const m = solve.keepFor(stage, cls, 1, h, 0); const plain = solve.keepFor(stage, cls, 1); assert.equal(ranks(m), ranks(plain)); if (new Set(ranks(m).split(',')).size < 4) continue; assert.ok(!solve.oneSuit(h, m), `${t} at ${stage}`); if (m !== plain) { swapped += 1; assert.ok(!solve.alike(h, m, plain)); } }
   }
   assert.ok(swapped > 0); const free = cards('2s 2h 4d 6s 8s'); assert.equal(solve.keepFor(1, solve.classify(free, 0), 1, free, 0), solve.keepFor(1, solve.classify(free, 0), 1)); // nothing to avoid: the table's own choice
+});
+
+test('drills leave out hands that are clear folds, and VPIPs only every hand that ever folds', opt, () => {
+  const kept = (hand, want) => drills(new Deal(solve, 1, cards(hand)).advance(), want);
+  for (const want of ['vpip', 'close']) { assert.ok(kept('2s 3h 4d 7c 8s', want)); assert.ok(!kept('6s 7h Jd Kc As', want)); }
+  assert.ok(kept('6s 7h Jd Kc As', '')); assert.ok(kept('6s 7h Jd Kc As', undefined));
+  let some = 0;
+  for (let i = 0; i < 300; i += 1) {
+    const d = new Deal(solve, i & 1).advance(); if (d.over) continue; const o = d.options(); const fold = o.find((x) => x.label === 'Fold').freq; const w = d.toldWorth(o.map((x) => x.a)); const [vpip, close] = ['vpip', 'close'].map((x) => drills(d, x));
+    assert.equal(vpip, fold < 0.02); assert.ok(close || !vpip); if (!close) assert.ok(fold >= 0.98 && Math.max(...w.slice(1)) < w[0] - 0.1); if (close && !vpip) some += 1;
+  }
+  assert.ok(some > 0);
 });

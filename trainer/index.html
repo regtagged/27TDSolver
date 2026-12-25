@@ -61,8 +61,9 @@ li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
   <h1 id="title">2-7 triple draw trainer</h1>
   <label id="games" hidden>Game <select id="game"><option value="">2-7 triple draw</option><option value="badugi">Badugi</option><option value="three-seven">2-7, three-handed</option><option value="three-badugi">Badugi, three-handed</option></select></label>
   <label>Seat <select id="seat"><option value="">Random</option><option value="1">Button</option><option value="0">Big blind</option></select></label>
-  <label><input type="checkbox" id="stopOn" checked> Stop on a blunder of</label>
-  <select id="line" aria-label="Blunder size"><option value="0.01">0.01 bb</option><option value="0.1" selected>0.10 bb</option><option value="0.25">0.25 bb</option><option value="0.5">0.50 bb</option><option value="1">1 bb</option></select>
+  <label title="Before the first draw. VPIPs: hands the solver never folds. Close: hands it sometimes folds, or that lose at most 0.10 bb by playing.">Hands <select id="hands"><option value="">All</option><option value="vpip">VPIPs only</option><option value="close">VPIPs and close</option></select></label>
+  <span style="white-space:nowrap"><label><input type="checkbox" id="stopOn" checked> Stop on a blunder of</label>
+  <select id="line" aria-label="Blunder size"><option value="0.01">0.01 bb</option><option value="0.1" selected>0.10 bb</option><option value="0.25">0.25 bb</option><option value="0.5">0.50 bb</option><option value="1">1 bb</option></select></span>
   <button id="theme"></button>
 </header>
 <div id="stats" role="group" aria-label="Session"></div>
@@ -171,7 +172,7 @@ function settleReview({ late, review }) {
   if (g?.over && hands.length) save(`${KEY}-history`, hands); if (all.includes(shown)) showReview(shown); if (!busy) draw();
 }
 const deal = () => run(async () => {
-  const seat = $('seat').value; g = await call('new', { seat: seat === '' ? null : Number(seat) });
+  const seat = $('seat').value; g = await call('new', { seat: seat === '' ? null : Number(seat), hands: $('hands').value });
   past = null; dealt = g.cards; thrown.clear(); pending = null; reviews = []; showReview(null);
 }, 'Dealing…');
 
@@ -300,9 +301,9 @@ $('game').value = GAME; $('games').hidden = !GAME;
 for (const o of [...$('game').options]) if (o.value && o.value !== GAME) { o.hidden = o.disabled = true; fetch(`data/${o.value}/manifest.json`, { method: 'HEAD' }).then((r) => { if (r.ok) { o.hidden = o.disabled = false; $('games').hidden = false; } }).catch(() => { /* not here */ }); }
 $('game').onchange = () => { try { localStorage.setItem('td27-game', $('game').value); } catch { return; } location.reload(); };
 const OPTS = THREE ? 'td27-options-three' : 'td27-options', opts = load(OPTS, {}); // seats are numbered differently
-for (const id of ['seat', 'line']) { if ([...$(id).options].some((o) => o.value === opts[id])) $(id).value = opts[id]; }
+for (const id of ['seat', 'hands', 'line']) { if ([...$(id).options].some((o) => o.value === opts[id])) $(id).value = opts[id]; }
 if (opts.stopOn === false) $('stopOn').checked = false;
-for (const id of ['seat', 'line', 'stopOn']) $(id).onchange = () => { drawPast(); save(OPTS, { seat: $('seat').value, line: $('line').value, stopOn: $('stopOn').checked }); };
+for (const id of ['seat', 'hands', 'line', 'stopOn']) $(id).onchange = () => { drawPast(); save(OPTS, { seat: $('seat').value, hands: $('hands').value, line: $('line').value, stopOn: $('stopOn').checked }); };
 // The published solve is locked with one shared passphrase. The key is kept, so it is asked once.
 const enter = async (body) => {
   const r = await call('open', body); if (r.key) save('td27-key', r.key);

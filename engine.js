@@ -336,6 +336,17 @@ const evenWith = (opts, ref, tested) => { for (const o of opts) if (!o.close && 
 
 const v0 = (solve) => { solve.lo = 0; solve.hi = 0; };
 
+/**
+ * Whether the player's first choice before the draw is one to drill. want: 'vpip' for hands the solve never folds there, 'close' for those
+ * and the ones it only sometimes folds or that lose at most NEAR big blinds by playing, anything else for every hand.
+ */
+const NEVER = 0.02; const NEAR = 0.1;
+export function drills(deal, want) {
+  if (want !== 'vpip' && want !== 'close') return true; const opts = deal.options(); const fold = opts.findIndex((o) => o.label === 'Fold');
+  if (fold < 0 || opts[fold].freq < NEVER) return true; if (want === 'vpip') return false; if (opts[fold].freq < 1 - NEVER) return true;
+  const told = (deal.now ?? deal).toldWorth(opts.map((o) => o.a)); return told.some((x, i) => i !== fold && x >= told[fold] - NEAR);
+}
+
 export class Deal {
   /** `cards` fixes the player's hand, for tests and for replaying a spot. */
   constructor(solve, me, cards = null) {

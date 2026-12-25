@@ -1,5 +1,5 @@
 /** Runs the trainer's engine beside the page: loads the solve, deals, grades. */
-import { Folded, Solve, Deal } from './engine.js';
+import { Folded, Solve, Deal, drills } from './engine.js';
 import { Badugi } from './badugi.js';
 import { Book } from './book.js';
 import { Deal3, Three } from './three.js';
@@ -179,11 +179,12 @@ async function claim(solve, a, keep) {
 let owed = null; let late = 0;
 
 const api = {
-  async new({ seat }, solve) {
+  // hands: which to deal, as drills() has it. Hands are dealt again for the seat the first one had, so that the filter does not favour a seat.
+  async new({ seat, hands }, solve) {
     owed = null; await claim(solve, -1);
     // A button that folds first leaves the big blind nothing to do, so deal again.
-    if (THREE) do d = new Deal3(solve, seat === null ? (Math.random() * 3) | 0 : seat).advance(); while (d.over);
-    else do d = new Deal(solve, seat === 0 || seat === 1 ? seat : Math.random() < 0.5 ? 0 : 1).advance(); while (d.over);
+    const next = (at) => { do d = THREE ? new Deal3(solve, at ?? (Math.random() * 3) | 0).advance() : new Deal(solve, at === 0 || at === 1 ? at : Math.random() < 0.5 ? 0 : 1).advance(); while (d.over); };
+    next(seat); for (const { me } = d; !drills(d, hands);) next(me);
     d.deep = true; await graphics(); start(); ahead(solve);
     return view();
   },

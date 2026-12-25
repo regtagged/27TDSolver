@@ -41,7 +41,7 @@ const over = (Base) => class extends Base {
     for (let i = 0; i < 5; i += 1) if (!(keep >> i & 1) && h[o + i] < 24) low += 1; return min(low, this.tree.versions - 1) * this.NC;
   }
 
-  keepFor(stage, cls, k, h, o) { return this.size === 4 ? super.keepFor(stage, cls, k, h, o) : super.keepFor(stage, cls % this.NC, k); }
+  keepFor(stage, cls, k, h, o) { return this.size === 4 ? super.keepFor(stage, cls, k, h, o) : super.keepFor(stage, cls % this.NC, k, h, o); }
 
   legal(stage, node) { return stage === 0 ? this.tree.nodes[node].child.reduce((m, c, a) => m | (c >= 0 ? 1 << a : 0), 0) : stage & 1 ? (1 << this.DA) - 1 : super.legal(stage, node); }
 
@@ -106,6 +106,12 @@ export class Deal3 {
     this.w = [0, 1, 2].map(() => new Float64Array(SAMPLE).fill(1 / SAMPLE));
   }
 
+  /** The hand as plain data, and back, as Deal does it. */
+  pack() { const { v, card, front, inner, ...x } = this; return { ...x, front: front.pack(), inner: inner?.pack() ?? null }; }
+  static unpack(solve, { front, inner, ...x }) { return Object.assign(Object.create(Deal3.prototype), x, { v: solve, card: null, front: Deal.unpack(solve, front), inner: inner && Deal.unpack(solve, inner) }); }
+  set quit(x) { if (this.inner) this.inner.quit = x; }
+  set clear(x) { if (this.inner) this.inner.clear = x; }
+
   get node() { return this.v.tree.nodes[this.at]; }
   get root() { return this.v.tree.roots[this.node.root]; }
   get s() { return this.inner ? this.inner.s : this.front.s; }
@@ -119,6 +125,7 @@ export class Deal3 {
   set last(x) { if (this.inner) this.inner.last = x; }
   lastBets() { return this.inner.lastBets(); }
   lastDraw(pool) { return this.inner.lastDraw(pool); }
+  lastRound() { return this.inner.lastRound(); }
   needs(a, keep) { return this.inner ? this.inner.needs(a, keep) : []; }
   options() { return this.now.options(); }
   facing() { return this.now.facing(); }

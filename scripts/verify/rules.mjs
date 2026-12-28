@@ -1,29 +1,36 @@
 /**
- * The rules of heads-up fixed-limit 2-7 triple draw, written again from the rules alone and held
+ * The rules of heads-up fixed-limit 2-7 triple draw, or A-5, badeucey or badacey, written again from the rules alone and held
  * against the trainer's engine and the solver's card tables. Shares no code with either.
- *   node scripts/verify/rules.mjs [hands]
+ *   node scripts/verify/rules.mjs [hands] [ace-five|badeucey|badacey]
  * 1. Every one of the 2,598,960 hands ranks as the rules say. 2. Every way a betting round can go, and what
  * each side has paid. 3. Hands played by the engine, re-run by a referee: no card twice, right turn, right winner, right money.
  */
 import { readFileSync } from 'node:fs';
 import { Deal, POST, Solve } from '../../trainer/engine.js';
-import { unpack } from '../../trainer/pack.js';
+import { split, unpack } from '../../trainer/pack.js';
 
 let bad = 0; const check = (ok, what) => { if (!ok) { bad += 1; if (bad < 20) console.log('WRONG:', what); } };
-// Cards are rank * 4 + suit, rank 0 a deuce. A lower worth wins.
-function worth(cards) {
+const GAME = process.argv[3] ?? ''; const SPLIT = /^bad(eu|a)cey$/.test(GAME); const ACE = GAME === 'ace-five' || GAME === 'badacey';
+// Cards are rank * 4 + suit, rank 0 a deuce, or in A-5 an ace, where straights and flushes are nothing. A lower worth wins.
+function worthLow(cards) {
   const r = cards.map((c) => c >> 2).sort((a, b) => b - a); const n = new Map(); for (const x of r) n.set(x, (n.get(x) ?? 0) + 1);
   const by = [...n].sort((a, b) => b[1] - a[1] || b[0] - a[0]); const shape = by.map((x) => x[1]).join('');
-  const flush = cards.every((c) => (c & 3) === (cards[0] & 3)); const run = n.size === 5 && r[0] - r[4] === 4; // the ace is high only
+  const flush = !ACE && cards.every((c) => (c & 3) === (cards[0] & 3)); const run = !ACE && n.size === 5 && r[0] - r[4] === 4; // the ace is high only
   const kind = shape === '41' ? 7 : shape === '32' ? 6 : run && flush ? 8 : flush ? 5 : run ? 4 : shape === '311' ? 3 : shape === '221' ? 2 : shape === '2111' ? 1 : 0;
   return by.reduce((s, x) => s * 13 + x[0], kind) * 13 ** (5 - by.length);
 }
 
-const abs = readFileSync(new URL('../../gpu/abs.bin', import.meta.url)); const v = new Solve(...unpack('solves/web'));
-{ // 1
+// The best badugi in five cards: the most of them with no rank and no suit twice, then the lowest from the top down. Lower is better.
+function badugi(cards) {
+  let best = Infinity;
+  for (let m = 1; m < 32; m += 1) { const x = cards.filter((c, i) => m >> i & 1); if (new Set(x.map((c) => c >> 2)).size < x.length || new Set(x.map((c) => c & 3)).size < x.length) continue; const y = x.map((c) => c >> 2).sort((a, b) => b - a).reduce((s, r) => s * 13 + r, 0) + (4 - x.length) * 1e6; if (y < best) best = y; }
+  return best;
+}
+const abs = readFileSync(new URL(`../../gpu/abs${SPLIT ? `-${GAME}` : ACE ? '-ace' : ''}.bin`, import.meta.url)); const v = SPLIT ? await split(`solves/${GAME}`) : new Solve(...unpack(ACE ? 'solves/ace-five' : 'solves/web'));
+for (const [table, worth] of SPLIT ? [[v.strength, worthLow], [v.badugi, badugi]] : [[v.strength, worthLow]]) { // 1
   const of = new Map(); let hands = 0; const h = new Uint8Array(5);
   for (let a = 0; a < 48; a += 1) for (let b = a + 1; b < 49; b += 1) for (let c = b + 1; c < 50; c += 1) for (let d = c + 1; d < 51; d += 1) for (let e = d + 1; e < 52; e += 1) {
-    h[0] = e; h[1] = c; h[2] = a; h[3] = d; h[4] = b; const st = v.strength[v.classify(h, 0)]; const w = worth([a, b, c, d, e]); hands += 1;
+    h[0] = e; h[1] = c; h[2] = a; h[3] = d; h[4] = b; const st = table[v.classify(h, 0)]; const w = worth([a, b, c, d, e]); hands += 1;
     if (!of.has(st)) of.set(st, w); else if (of.get(st) !== w) check(false, `hand ${[a, b, c, d, e]} ties with one it should not`);
   }
   const order = [...of].sort((x, y) => x[0] - y[0]); for (let i = 1; i < order.length; i += 1) check(order[i][1] > order[i - 1][1], `order of strengths ${order[i - 1][0]} and ${order[i][0]}`);
@@ -68,7 +75,7 @@ function* rounds(first, put, bets, bet, toAct = 2, seq = []) {
       if (over || round === 3) break;
       for (let q = 0; q < 2; q += 1) { const [st, who, a] = acts[i]; i += 1; check(st === round * 2 + 1 && who === q, `turn to draw in ${g}`); const e = draws[k]; k += 1; check(e.seat === q && e.thrown.length === a && e.got.length === a && e.thrown.every((c) => held[q].includes(c)), `draw in ${g}`); held[q] = held[q].filter((c) => !e.thrown.includes(c)); for (const c of e.got) { check(!gone.has(c), `card ${c} came twice in ${g}`); gone.add(c); held[q].push(c); } drawn += 1; thrown += a; }
     }
-    if (!over) { shown += 1; const [x, y] = held.map(worth); check(put[0] === put[1], `uneven pot in ${g}`); over = { won: x < y ? put[1] : x > y ? -put[0] : 0 }; }
+    if (!over) { shown += 1; check(put[0] === put[1], `uneven pot in ${g}`); const won = (worth) => { const [x, y] = held.map(worth); return x < y ? put[1] : x > y ? -put[0] : 0; }; over = { won: SPLIT ? won(worthLow) / 2 + won(badugi) / 2 : won(worthLow) }; }
     check(over.won === d.over.won, `result of ${g}: engine ${d.over.won}, referee ${over.won}`); check(i === acts.length, `length of ${g}`); sum += over.won;
   }
   console.log(`played out: ${shown} showdowns, ${folded} folds, ${drawn} draws of ${thrown} cards, all as the referee has them`);

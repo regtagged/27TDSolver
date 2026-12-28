@@ -1,12 +1,13 @@
 // Fixed-limit draw games for two or three players, every betting history after the first draw kept apart.
 //
-//   nvcc -O3 -std=c++17 -arch=sm_86 -Xcompiler -march=native,-pthread -o limit limit.cu -lcublas
+//   nvcc -O3 -std=c++17 -arch=sm_86 -DCUBLAS -Xcompiler -march=native,-pthread -o limit limit.cu -lcublas    (or gpu/build.ps1 -Name limit)
 //   ./limit --tables badugi.tab --players 2 --iters 500 --finish 100 --out runs/badugi2
 //
 // The cards come from a tables file (tables.h), so one program does badugi and 2-7. Nothing is sampled:
 // each pass carries the chance of holding every hand down every line and brings values back up.
 // Once two players are left, each way there (a root) and each pair of first draws is a game of its
-// own. Their regrets rest in 16 bits, most of them in main memory. Only play up to the first draw is averaged
+// own. Their regrets rest in 16 bits, those that are not zero, on the card and then in main memory. --merge-all
+// takes histories of the two middle rounds for one where the pot and who bet last are the same, in every pot: then A-5 heads-up fits an 8 GB card. Only play up to the first draw is averaged
 // as it learns; the games are then finished one at a time, against that, with averages of their own.
 //
 // The one pot that three players can see draw for (limit-tree.h) is not solved: a hand there is worth its chance of
@@ -16,7 +17,8 @@
 // Writes <out>.bin (play: see saveAll), and prints the exploitability within the tables: every
 // history known to the best opponent.
 #include <cuda_runtime.h>
-#include <cublas_v2.h>
+#include "win.h"
+#include "blas.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
@@ -79,6 +81,10 @@ __global__ void showSum(Bet L, int me, const int *first, const float *C) {
   __shared__ float S[G6]; int i = blockIdx.x / 9, g = threadIdx.x; float *o = L.lines + (size_t)blockIdx.x * L.W; float z = 0; for (int h = first[g]; h < first[g + 1]; h++) z += o[h]; S[g] = z; __syncthreads();
   const float *c = C + (size_t)L.hist[i] * G6 * G6, y = L.base + L.pay[i] + L.mult * TR.linePay[blockIdx.x % 9] + L.dead / 2; float v = 0, all = 0; for (int x = 0; x < G6; x++) { float q = S[x] * (me ? c[x * G6 + g] : c[g * G6 + x]); all += q; if (x != g) v += x > g ? q : -q; }
   float d = c[g * G6 + g], lo = 0; for (int h = first[g]; h < first[g + 1]; h++) { float x = o[h]; o[h] = y * (v + d * (z - lo - x - lo)) + L.dead / 2 * all; lo += x; } }
+// The same where the pot is split: what each last group wins from each other one, on average, is in pay (hero's group * W + his). One block a line, a thread a few hands.
+__global__ void showPay(Bet L, int me, const uint8_t *grp, const float *pay, const float *C) {
+  __shared__ float S[256]; const int W = L.W, i = blockIdx.x / 9, t = threadIdx.x; float *o = L.lines + (size_t)blockIdx.x * W; bool some = false; __shared__ int any; if (!t) any = 0; __syncthreads(); if (t < W) { S[t] = o[t]; some = S[t] != 0; } if (some) any = 1; __syncthreads(); if (!any || t >= W) return;
+  const float *c = C + (size_t)L.hist[i] * G6 * G6, y = L.base + L.pay[i] + L.mult * TR.linePay[blockIdx.x % 9]; const int g = grp[t]; float v = 0; for (int x = 0; x < W; x++) v += S[x] * pay[(size_t)t * W + x] * (me ? c[grp[x] * G6 + g] : c[g * G6 + grp[x]]); o[t] = y * v; }
 __global__ void betUp(Bet L, int me, int mode, const float *kids, float w) {
   ID; const int W = L.W; if (id >= (size_t)L.n * W) return; int i = id / W, h = id % W; size_t at = (size_t)L.tab[i] * FROWS * W + h; float r[10], p[10][3], v[10]; r[0] = L.in[me][(size_t)L.src[me][i] * W + h];
   for (int o = 0; o < 10; o++) { int nd = TR.order[o]; bool my = TR.who[nd] == me; if (my) normal((mode ? L.avg : L.reg) + at, mode ? L.reg + at : nullptr, W, 3, TR.row[nd], p[nd]);
@@ -95,9 +101,9 @@ __global__ void betLearn(Bet L) { ID; const int W = L.W; size_t per = (size_t)FR
 
 // ---- drawing: one player, m decisions, DA ways (how many to throw) -----------
 struct Pick { int m, K, W2, W, DA; float *reg, *avg; const int *tab, *src, *pat; const float *in; float *to; };   // W hands wide before, W2 after; to[drawn][decision][hand]
-__global__ void pickDown(Pick L, int mode, int a, float *X) {
+__global__ void pickDown(Pick L, int mode, float *X) {   // X[drawn][decision][hand]
   ID; if (id >= (size_t)L.m * L.W) return; int d = id / L.W, h = id % L.W; float r = L.in[(size_t)L.src[d] * L.W + h], p[MAXA]; size_t at = (size_t)L.tab[d] * L.DA * L.W + h;
-  if (r > 0) { normal((mode ? L.avg : L.reg) + at, mode ? L.reg + at : nullptr, L.W, L.DA, nullptr, p); r *= p[a]; } else r = 0; X[id] = r; }
+  if (r > 0) { normal((mode ? L.avg : L.reg) + at, mode ? L.reg + at : nullptr, L.W, L.DA, nullptr, p); } else r = 0; const size_t st = (size_t)L.m * L.W; for (int a = 0; a < L.DA; a++) X[a * st + id] = r > 0 ? r * p[a] : 0; }
 __global__ void patDown(Pick L, const float *X) { ID; if (id >= (size_t)L.m * L.W) return; int k = id / L.W, h = id % L.W; float r = X[id]; if (r > 0) atomicAdd(&L.to[(size_t)k * L.W2 + L.pat[h]], r); }
 __global__ void patUp(Pick L, const float *Y, float *U) { ID; if (id >= (size_t)L.m * L.W) return; int k = id / L.W, h = id % L.W; U[id] = Y[(size_t)k * L.W2 + L.pat[h]]; }
 __global__ void gather(int m, int K, int W, int me, const float *val, float *Y) {   // values by how many I drew
@@ -112,19 +118,36 @@ __global__ void pickLearn(Pick L, const float *U) { ID; size_t st = (size_t)L.m 
 __global__ void sumUp(int n, int K, int W, const float *x, float *o) { ID; if (id >= (size_t)n * W) return; int i = id / W, h = id % W; float z = 0; for (int k = 0; k < K; k++) z += x[((size_t)i * K + k) * W + h]; o[id] = z; }
 __global__ void clampAll(float *x, size_t n) { ID; if (id < n && x[id] < 0) x[id] = 0; }
 
-// Regrets at rest: the top half of a float, rounded up or down at random so small gains still add up.
-__global__ void pack16(const float *x, uint16_t *o, size_t n, unsigned seed) { ID; if (id >= n) return; unsigned b = __float_as_uint(fmaxf(x[id], 0.f)); u64 z = (id + 1) * 0x9E3779B97F4A7C15ull ^ (u64)seed * 0xD6E8FEB86659FD93ull; z = (z ^ (z >> 32)) * 0xD6E8FEB86659FD93ull; z ^= z >> 29; o[id] = (b + (unsigned)(z & 0xffff)) >> 16; }
-__global__ void unpack16(const uint16_t *x, float *o, size_t n) { ID; if (id < n) o[id] = __uint_as_float((unsigned)x[id] << 16); }
+// Regrets and averages at rest: the top half of a float, rounded up or down at random so small gains still add up, and only those that are not
+// zero, with a bit for each to say where. In stretches of 2,048, a block each, a thread for every 32.
+enum { STRETCH = 2048 }; static size_t stretches(size_t n) { return (n + STRETCH - 1) / STRETCH; }
+__device__ inline unsigned rough(const float *x, size_t id, unsigned seed) { unsigned b = __float_as_uint(fmaxf(x[id], 0.f)); if (!b) return 0; u64 z = (id + 1) * 0x9E3779B97F4A7C15ull ^ (u64)seed * 0xD6E8FEB86659FD93ull; z = (z ^ (z >> 32)) * 0xD6E8FEB86659FD93ull; z ^= z >> 29; return (b + (unsigned)(z & 0xffff)) >> 16; }
+__global__ void countSome(const float *x, size_t n, unsigned seed, unsigned *bits, int *many) { __shared__ int c[64]; const int t = threadIdx.x; const size_t at = (size_t)blockIdx.x * STRETCH + t * 32; unsigned m = 0; for (int i = 0; i < 32 && at + i < n; i++) if (rough(x, at + i, seed)) m |= 1u << i; bits[(size_t)blockIdx.x * 64 + t] = m; c[t] = __popc(m); __syncthreads(); if (!t) { int z = 0; for (int i = 0; i < 64; i++) z += c[i]; many[blockIdx.x] = z; } }
+__global__ void putSome(const float *x, size_t n, unsigned seed, const unsigned *bits, const int *from, uint16_t *o) { __shared__ int c[64]; const int t = threadIdx.x; const size_t at = (size_t)blockIdx.x * STRETCH + t * 32; unsigned m = bits[(size_t)blockIdx.x * 64 + t]; c[t] = __popc(m); __syncthreads(); int k = from[blockIdx.x]; for (int i = 0; i < t; i++) k += c[i]; for (; m; m &= m - 1) o[k++] = (uint16_t)rough(x, at + __ffs(m) - 1, seed); }
+__global__ void getSome(float *x, size_t n, const unsigned *bits, const int *from, const uint16_t *o) { __shared__ int c[64]; const int t = threadIdx.x; const size_t at = (size_t)blockIdx.x * STRETCH + t * 32; const unsigned m = bits[(size_t)blockIdx.x * 64 + t]; c[t] = __popc(m); __syncthreads(); int k = from[blockIdx.x]; for (int i = 0; i < t; i++) k += c[i]; for (int i = 0; i < 32 && at + i < n; i++) x[at + i] = m >> i & 1 ? __uint_as_float((unsigned)o[k++] << 16) : 0.f; }
 
 // Three hands at once: X[a][b] is the odds of a and b each going with a third seat's hands. One block a hand.
 __global__ void meet(int n, const float *X, const float *C, const float *r, float *o) { __shared__ float S[TH]; const size_t at = (size_t)blockIdx.x * n; int t = threadIdx.x; float z = 0; for (int b = t; b < n; b += TH) z += X[at + b] * C[at + b] * r[b]; S[t] = z; __syncthreads(); if (!t) { float y = 0; for (int i = 0; i < TH; i++) y += S[i]; o[blockIdx.x] = y; } }
 
 #include "limit-tree.h"
 static cublasHandle_t BLAS;
+// Where they rest: in pieces of 4 MB, on the card while there is room and then in main memory.
+struct Shelf {
+  enum { PIECE = 4 << 20 }; std::vector<char *> place; std::vector<int> freeHere, freeThere, many; int onCard = 0; char *lane = nullptr; size_t moved = 0; std::vector<std::vector<int>> of; std::vector<size_t> size;
+  void start(int n, size_t most, size_t leave) { of.resize(n); size.assign(n, 0); many.resize(stretches(most)); lane = room<char>(most * 2 + stretches(most) * 260 + 64); size_t fr, tot; CK(cudaMemGetInfo(&fr, &tot)); onCard = fr > leave ? (int)((fr - leave) / PIECE) : 0; if (onCard) { char *p = room<char>((size_t)onCard * PIECE); for (int i = onCard - 1; i >= 0; i--) freeHere.push_back(i); for (int i = 0; i < onCard; i++) place.push_back(p + (size_t)i * PIECE); } }
+  void forget(int i) { for (int x : of[i]) (x < onCard ? freeHere : freeThere).push_back(x); of[i].clear(); size[i] = 0; }
+  void shut(int i, const float *x, size_t n, unsigned seed) { const size_t S = stretches(n); unsigned *bits = (unsigned *)lane; int *from = (int *)(bits + S * 64); uint16_t *o = (uint16_t *)(from + S); countSome<<<(int)S, 64>>>(x, n, seed, bits, from); CK(cudaMemcpy(many.data(), from, S * 4, cudaMemcpyDeviceToHost)); int z = 0; for (size_t k = 0; k < S; k++) { int c = many[k]; many[k] = z; z += c; }
+    CK(cudaMemcpy(from, many.data(), S * 4, cudaMemcpyHostToDevice)); putSome<<<(int)S, 64>>>(x, n, seed, bits, from, o); forget(i); size[i] = S * 260 + (size_t)z * 2; const int need = (int)((size[i] + PIECE - 1) / PIECE); std::vector<int> &f = (int)freeHere.size() >= need ? freeHere : freeThere;
+    while ((int)f.size() < need) { char *p; CK(cudaMallocHost(&p, 32ull * PIECE)); for (int k = 31; k >= 0; k--) freeThere.push_back((int)place.size() + k); for (int k = 0; k < 32; k++) place.push_back(p + (size_t)k * PIECE); }
+    for (int k = 0; k < need; k++) { of[i].push_back(f.back()); f.pop_back(); } pieces(i, true); }
+  void open(int i, float *x, size_t n) { if (!size[i]) { CK(cudaMemset(x, 0, n * 4)); return; } pieces(i, false); const size_t S = stretches(n); unsigned *bits = (unsigned *)lane; int *from = (int *)(bits + S * 64); getSome<<<(int)S, 64>>>(x, n, bits, from, (uint16_t *)(from + S)); }
+  void pieces(int i, bool away) { for (size_t k = 0; k < of[i].size(); k++) { char *p = place[of[i][k]], *q = lane + k * PIECE; const size_t m = std::min<size_t>(PIECE, size[i] - k * PIECE); const bool here = of[i][k] < onCard; if (!here) moved += m; CK(cudaMemcpy(away ? p : q, away ? q : p, m, here ? cudaMemcpyDeviceToDevice : away ? cudaMemcpyDeviceToHost : cudaMemcpyHostToDevice)); } }
+  double all() const { double z = 0; for (size_t x : size) z += x; return z / 1e9; } double main() const { return (place.size() - onCard) * (double)PIECE / 1e9; } };
 // ---- the game after a root and a pair of first draws ------------------------
 // Lines of the two middle rounds: apart, or in pots with less in them than others only by what is in the pot and
 // who bet last (--merge): use() says which.
-static bool MERGE = false, MERGING = false; static int KEYS = 81, FEW = 0;
+static bool MERGE = false, ALL = false; static int LEAVE = 2400;   // MB of the card left to others: with it full Windows moves memory about and everything crawls
+static bool MERGING = false; static int KEYS = 81, FEW = 0;
 struct Pub { int d1 = 0, r1 = 0, r2 = 0, d2 = 0, d3 = 0, key = 0; float c = 0; };   // c: put in since the first draw
 static int cat1(int k) { return k < 2 ? 0 : k == 2 ? 1 : 2; }
 static int cats(const Pub &s) { return cat1(s.d1 / 5) * 3 + cat1(s.d1 % 5); }
@@ -136,49 +159,53 @@ static int spot(const Pub &s, int st) { switch (st) { case 2: return 0; case 3: 
 static void endRound(Pub &s, int st, int line) { s.c += POST.linePay[line] * (st >= 4 ? 2.f : 1.f); if (st == 2) s.r1 = line; else if (st == 4) { s.r2 = line; s.key = keyOf(s.r1, line); } }
 static void setDraws(Pub &s, int d, int x, int y) { if (d == 0) s.d1 = x * 5 + y; else if (d == 1) s.d2 = x * 4 + y; else s.d3 = x * 3 + y; }
 
+// PROFILE=1 in the environment times each part of a pass, one after the other.
+static bool TIMED = getenv("PROFILE") != nullptr; struct Timer { const char *what; double t; static std::vector<std::pair<std::string, double>> &all() { static std::vector<std::pair<std::string, double>> x; return x; }
+  Timer(const char *w) : what(w), t(0) { if (TIMED) { CK(cudaDeviceSynchronize()); t = clock_(); } } ~Timer() { if (!TIMED) return; CK(cudaDeviceSynchronize()); double d = clock_() - t; for (auto &x : all()) if (x.first == what) { x.second += d; return; } all().push_back({ what, d }); }
+  static void tell(int passes) { if (TIMED) { for (auto &x : all()) printf("  %-22s %6.2fs a pass\n", x.first.c_str(), x.second / passes); fflush(stdout); } } };
+#define CLOCK(w) Timer timer_(w)
 struct Game { Bet b2, b4, b6; Pick p3[2], p5[2]; };
 struct Full {
   float *T[3][MAXA], *C2, *C4, *C6, *DEAL; const uint8_t *g24[2], *g6; const int *first6, *pat[3]; std::vector<int> hpat[3]; Vec dealt;
-  float *X, *Y, *U, *decOut, *lineBuf, *foldBuf, *top[2], *to1[2], *line2[2], *val1, *val2, *val3, *val4, *val5, *val6, *fold2, *foldA, *to3[2], *line4[2], *to5[2]; int *ident;
-  float *r0, *a0; std::vector<float *> reg1, avg1; Pick p1[2]; std::vector<Game> games; std::vector<bool> merged; size_t all; std::vector<int> last;   // last: value to group of the last round
+  float *Y, *U, *decOut, *lineBuf, *foldBuf, *top[2], *to1[2], *line2[2], *val1, *val2, *val3, *val4, *val5, *val6, *fold2, *foldA, *to3[2], *line4[2], *to5[2]; int *ident;
+  float *r0, *a0; std::vector<float *> reg1, avg1; Pick p1[2]; std::vector<Game> games; std::vector<bool> merged; size_t all; std::vector<int> last; float *pay = nullptr;   // last: value to group of the last round; pay: where the pot is split
   void at(int root) { use(merged[root]); all = offs(7); }
-  std::vector<uint16_t *> rest; std::vector<bool> onCard; uint16_t *lane; std::vector<Root> roots;
+  Shelf shelf; std::vector<Root> roots; int averages(int g) const { return (int)roots.size() * 25 + g; }   // the shelf: each game's regrets, then the averages of the 25 of the root being finished
   void load(const std::string &path); void build();
-  void down(const Pick &P, int d, int mode) { size_t one = (size_t)P.m * P.W2, st = (size_t)P.m * P.W; float f = 1; CK(cudaMemset(P.to, 0, one * P.K * 4));
-    for (int a = 0; a < DA; a++) { pickDown<<<blocks(st), TH>>>(P, mode, a, X); if (!a) patDown<<<blocks(st), TH>>>(P, X); else BL(cublasSgemm(BLAS, CUBLAS_OP_N, CUBLAS_OP_N, P.W2, P.m, P.W, &f, T[d][a], P.W2, X, P.W, &f, P.to + std::min(a, P.K - 1) * one, P.W2)); } }
+  void down(const Pick &P, int d, int mode) { CLOCK(d == 2 ? "last draw, down" : "other draws, down"); size_t one = (size_t)P.m * P.W2, st = (size_t)P.m * P.W; float f = 1; CK(cudaMemset(P.to, 0, one * P.K * 4));
+    pickDown<<<blocks(st), TH>>>(P, mode, U); for (int a = 0; a < DA; a++) { if (!a && !T[d][0]) patDown<<<blocks(st), TH>>>(P, U); else BL(cublasSgemm(BLAS, CUBLAS_OP_N, CUBLAS_OP_N, P.W2, P.m, P.W, &f, T[d][a], P.W2, U + a * st, P.W, &f, P.to + std::min(a, P.K - 1) * one, P.W2)); } }
   // val[spot][first player drew][last player drew][hand] to out[spot][hand]
-  void up(const Pick *P, int d, int me, int mode, int n, const float *val, float *out, float w) {
-    const Pick &Q = P[me]; int K = Q.K; float f = 1, zero = 0; size_t st = (size_t)Q.m * Q.W; gather<<<blocks((size_t)Q.m * K * Q.W2), TH>>>(Q.m, K, Q.W2, me, val, Y); patUp<<<blocks(st), TH>>>(Q, Y, U);
-    for (int a = 1; a < DA; a++) BL(cublasSgemm(BLAS, CUBLAS_OP_T, CUBLAS_OP_N, Q.W, Q.m, Q.W2, &f, T[d][a], Q.W2, Y + (size_t)std::min(a, K - 1) * Q.m * Q.W2, Q.W2, &zero, U + a * st, Q.W));
+  void up(const Pick *P, int d, int me, int mode, int n, const float *val, float *out, float w) { CLOCK(d == 2 ? "last draw, up" : "other draws, up");
+    const Pick &Q = P[me]; int K = Q.K; float f = 1, zero = 0; size_t st = (size_t)Q.m * Q.W; gather<<<blocks((size_t)Q.m * K * Q.W2), TH>>>(Q.m, K, Q.W2, me, val, Y); if (!T[d][0]) patUp<<<blocks(st), TH>>>(Q, Y, U);
+    for (int a = T[d][0] ? 0 : 1; a < DA; a++) BL(cublasSgemm(BLAS, CUBLAS_OP_T, CUBLAS_OP_N, Q.W, Q.m, Q.W2, &f, T[d][a], Q.W2, Y + (size_t)std::min(a, K - 1) * Q.m * Q.W2, Q.W2, &zero, U + a * st, Q.W));
     pickUp<<<blocks(st), TH>>>(Q, mode, U, me ? decOut : out, w); if (mode == TRAIN) pickLearn<<<blocks(st * DA), TH>>>(Q, U); if (me) sumUp<<<blocks((size_t)n * Q.W), TH>>>(n, K, Q.W, decOut, out); }
-  void betsDown(const Bet &L, int me, int mode, const float *C, int k) { betDown<<<blocks((size_t)L.n * L.W), TH>>>(L, me, mode); foldSum<<<L.n * 8, TH>>>(L, me, L.last ? g6 : g24[k], C); if (L.last) showSum<<<L.n * 9, G6>>>(L, me, first6, C); }
-  void betsUp(const Bet &L, int me, int mode, const float *kids, float w) { size_t n = (size_t)L.n * L.W; betUp<<<blocks(n), TH>>>(L, me, mode, kids, w); if (mode == TRAIN) betLearn<<<blocks(n * FROWS), TH>>>(L); }
-  // One game, its regrets in r0 and averages, if kept, in a. What each hand wins goes to val2 + g * NW.
-  void play(int root, int g, int me, int mode, float w, float *a) {
-    Game G = games[g + (MERGING ? 25 : 0)]; const Root &R = roots[root]; if (mode == TRAIN) clampAll<<<blocks(all), TH>>>(r0, all); auto at = [&](auto &L, int st) { L.reg = r0 + offs(st); L.avg = a ? a + offs(st) : nullptr; }; for (int q = 0; q < 2; q++) { at(G.p3[q], 3); at(G.p5[q], 5); } int st = 2; for (Bet *b : { &G.b2, &G.b4, &G.b6 }) { at(*b, st); b->base = R.c; b->dead = R.dead; st += 2; }
+  void betsDown(const Bet &L, int me, int mode, const float *C, int k) { CLOCK(L.last ? "last bets, down" : "other bets, down"); betDown<<<blocks((size_t)L.n * L.W), TH>>>(L, me, mode); foldSum<<<L.n * 8, TH>>>(L, me, L.last ? g6 : g24[k], C); if (L.last && pay) showPay<<<L.n * 9, (L.W + 31) / 32 * 32>>>(L, me, g6, pay, C); else if (L.last) showSum<<<L.n * 9, G6>>>(L, me, first6, C); }
+  void betsUp(const Bet &L, int me, int mode, const float *kids, float w) { CLOCK(L.last ? "last bets, up" : "other bets, up"); size_t n = (size_t)L.n * L.W; betUp<<<blocks(n), TH>>>(L, me, mode, kids, w); if (mode == TRAIN) betLearn<<<blocks(n * FROWS), TH>>>(L); }
+  // One game, its regrets in r0 and averages, if kept, in a. What each hand wins goes to val2 + g * NW. A best opponent is one only before round `upto`.
+  void play(int root, int g, int me, int mode, float w, float *a, int upto = 7) { auto as = [&](int st) { return mode == BEST && st >= upto ? (int)VALUE : mode; };
+    Game G = games[g + (MERGING ? 25 : 0)]; const Root &R = roots[root]; if (mode == TRAIN) { CLOCK("clamp"); clampAll<<<blocks(all), TH>>>(r0, all); } auto at = [&](auto &L, int st) { L.reg = r0 + offs(st); L.avg = a ? a + offs(st) : nullptr; }; for (int q = 0; q < 2; q++) { at(G.p3[q], 3); at(G.p5[q], 5); } int st = 2; for (Bet *b : { &G.b2, &G.b4, &G.b6 }) { at(*b, st); b->base = R.c; b->dead = R.dead; st += 2; }
     betsDown(G.b2, me, mode, C2, 0); for (int q = 0; q < 2; q++) down(G.p3[q], 1, mode); betsDown(G.b4, me, mode, C4, 1); for (int q = 0; q < 2; q++) down(G.p5[q], 2, mode); betsDown(G.b6, me, mode, C6 + (size_t)cats(gameAt(g)) * 144 * G6 * G6, 0);
-    betsUp(G.b6, me, mode, nullptr, w); up(G.p5, 2, me, mode, PATHS * 144, val6, val5, w); betsUp(G.b4, me, mode, val5, w); up(G.p3, 1, me, mode, PATHS, val4, val3 + (size_t)g * PATHS * NW, w); betsUp(G.b2, me, mode, val3 + (size_t)g * PATHS * NW, w); }
+    betsUp(G.b6, me, as(6), nullptr, w); up(G.p5, 2, me, as(5), PATHS * 144, val6, val5, w); betsUp(G.b4, me, as(4), val5, w); up(G.p3, 1, me, as(3), PATHS, val4, val3 + (size_t)g * PATHS * NW, w); betsUp(G.b2, me, as(2), val3 + (size_t)g * PATHS * NW, w); }
   static Pub gameAt(int g) { Pub s; s.d1 = g; return s; }
-  void fetch(int i) { const uint16_t *x = rest[i]; if (!onCard[i]) { CK(cudaMemcpy(lane, x, all * 2, cudaMemcpyHostToDevice)); x = lane; } unpack16<<<blocks(all), TH>>>(x, r0, all); }
-  void store(int i, unsigned seed) { uint16_t *o = onCard[i] ? rest[i] : lane; pack16<<<blocks(all), TH>>>(r0, o, all, seed); if (!onCard[i]) CK(cudaMemcpy(rest[i], lane, all * 2, cudaMemcpyDeviceToHost)); }
-  void fetchTo(const uint16_t *x, float *o) { CK(cudaMemcpy(lane, x, all * 2, cudaMemcpyHostToDevice)); unpack16<<<blocks(all), TH>>>(lane, o, all); }
-  void storeFrom(const float *x, uint16_t *o, unsigned seed) { pack16<<<blocks(all), TH>>>(x, lane, all, seed); CK(cudaMemcpy(o, lane, all * 2, cudaMemcpyDeviceToHost)); }
+  void fetch(int i, float *o) { CLOCK("copies in"); shelf.open(i, o, all); }
+  void store(int i, const float *x, unsigned seed) { CLOCK("copies out"); shelf.shut(i, x, all, seed); }
   // The first draws of a root: down from both players' chances of being there, his times `others`, and back up.
-  void draws1(int root, int mode, const Vec *in) { for (int q = 0; q < 2; q++) { put(top[q], in[q]); p1[q].reg = reg1[root] + (size_t)q * DA * N1; p1[q].avg = avg1[root] + (size_t)q * DA * N1; down(p1[q], 0, mode); } }
+  void draws1(int root, int mode, const Vec *in) { CLOCK("first draw"); for (int q = 0; q < 2; q++) { put(top[q], in[q]); p1[q].reg = reg1[root] + (size_t)q * DA * N1; p1[q].avg = avg1[root] + (size_t)q * DA * N1; down(p1[q], 0, mode); } }
   Vec back1(int root, int me, int mode, float w, const Vec &v2, const Vec &mine) { put(top[me], mine); put(val2, v2); for (int q = 0; q < 2; q++) { p1[q].reg = reg1[root] + (size_t)q * DA * N1; p1[q].avg = avg1[root] + (size_t)q * DA * N1; } if (mode == TRAIN) clampAll<<<blocks((size_t)DA * N1 * (me ? 5 : 1)), TH>>>(p1[me].reg, (size_t)DA * N1 * (me ? 5 : 1)); up(p1, 0, me, mode, 1, val2, val1, w); Vec o(N1); CK(cudaMemcpy(o.data(), val1, N1 * 4, cudaMemcpyDeviceToHost)); return o; }
 };
 
 void Full::load(const std::string &path) {
-  FILE *f = fopen(path.c_str(), "rb"); int h[5]; if (!f || fread(h, 4, 5, f) != 5 || h[4] != 27) { fprintf(stderr, "cannot read tables %s\n", path.c_str()); exit(1); } N1 = h[0]; BINS = h[1]; N6 = h[2]; DA = h[3]; NW = N1 * BINS;
+  FILE *f = fopen(path.c_str(), "rb"); int h[5]; if (!f || fread(h, 4, 5, f) != 5 || (h[4] != 27 && h[4] != 28)) { fprintf(stderr, "cannot read tables %s\n", path.c_str()); exit(1); } N1 = h[0]; BINS = h[1]; N6 = h[2]; DA = h[3]; NW = N1 * BINS;
   auto get = [&](auto &v) { u64 n; if (fread(&n, 8, 1, f) != 1 || n > 1ull << 33) { fprintf(stderr, "tables damaged\n"); exit(1); } v.resize(n); if (fread(v.data(), sizeof v[0], n, f) != n) { fprintf(stderr, "tables cut short\n"); exit(1); } };
   get(dealt); Vec C, D; get(C); get(D); DEAL = upload(D); auto part = [&](int a, int n) { return Vec(C.begin() + (size_t)a * G6 * G6, C.begin() + (size_t)(a + n) * G6 * G6); }; C2 = upload(part(0, 9)); C4 = upload(part(9, 144)); C6 = upload(part(153, 1296));
   std::vector<int> v; for (int i = 0; i < 3; i++) { get(hpat[i]); pat[i] = upload(hpat[i]); } for (int i = 0; i < 3; i++) { get(v); std::vector<uint8_t> b(v.begin(), v.end()); (i < 2 ? g24[i] : g6) = upload(b); } get(v); first6 = upload(v); get(last);
-  for (int d = 0; d < 3; d++) for (int k = 1; k < DA; k++) { Vec t; get(t); if (t.size() != widthAt(2 * d + 1) * widthAt(d == 2 ? 6 : 2)) { fprintf(stderr, "a draw table has the wrong size\n"); exit(1); } T[d][k] = upload(t); } fclose(f); }
+  for (int d = 0; d < 3; d++) for (int k = 1; k < DA; k++) { Vec t; get(t); if (t.size() != widthAt(2 * d + 1) * widthAt(d == 2 ? 6 : 2)) { fprintf(stderr, "a draw table has the wrong size\n"); exit(1); } T[d][k] = upload(t); }
+  for (auto &t : T) t[0] = nullptr; if (h[4] == 28) { Vec t; get(t); T[2][0] = upload(t); get(t); if (t.size() != (size_t)N6 * N6 || N6 > 256) { fprintf(stderr, "the split of the pot has the wrong size\n"); exit(1); } pay = upload(t); } fclose(f); }
 
 void Full::build() {
-  keyOf(0, 0); for (auto &x : roots) merged.push_back(MERGE && (x.c > 3 || x.dead > 1.5)); use(MERGE && std::find(merged.begin(), merged.end(), false) == merged.end()); all = offs(7); const int N3 = PATHS, N4 = N3 * 16, N5 = N4 * 9, NL = N5 * 9; const size_t V = NW, ls = (size_t)NL * N6;
-  r0 = room<float>(all); a0 = room<float>(all); lane = room<uint16_t>(all);
-  X = room<float>((size_t)N5 * 3 * V); U = room<float>(std::max({ (size_t)N5 * 3 * DA * V, ls * FROWS, (size_t)N4 * FROWS * V })); Y = room<float>(std::max(ls, 25 * V)); decOut = room<float>((size_t)N5 * 3 * V); lineBuf = room<float>(ls * 9); foldBuf = room<float>(ls * 8);
+  keyOf(0, 0); for (auto &x : roots) merged.push_back(MERGE && (ALL || x.c > 3 || x.dead > 1.5)); use(MERGE && std::find(merged.begin(), merged.end(), false) == merged.end()); all = offs(7); const int N3 = PATHS, N4 = N3 * 16, N5 = N4 * 9, NL = N5 * 9; const size_t V = NW, ls = (size_t)NL * N6;
+  r0 = room<float>(all); a0 = room<float>(all);
+  U = room<float>(std::max({ (size_t)N5 * 3 * DA * V, ls * FROWS, (size_t)N4 * FROWS * V })); Y = room<float>(std::max(ls, 25 * V)); decOut = room<float>((size_t)N5 * 3 * V); lineBuf = room<float>(ls * 9); foldBuf = room<float>(ls * 8);
   for (int q = 0; q < 2; q++) { top[q] = room<float>(N1); to1[q] = room<float>((q ? 25 : 5) * V); line2[q] = room<float>(PATHS * V); to3[q] = room<float>((size_t)N3 * (q ? 16 : 4) * V); line4[q] = room<float>((size_t)N5 * V); to5[q] = room<float>((size_t)N5 * (q ? 9 : 3) * N6); }
   val1 = room<float>(V); val2 = room<float>(25 * V); val3 = room<float>(25 * PATHS * V); val4 = room<float>((size_t)N4 * V); val5 = room<float>((size_t)N5 * V); val6 = room<float>(ls); fold2 = room<float>(8 * V); foldA = room<float>((size_t)N4 * 8 * V);
   std::vector<int> id(NL); std::iota(id.begin(), id.end(), 0); ident = upload(id);
@@ -193,9 +220,8 @@ void Full::build() {
   for (int i = 0; i < 50; i++) { use(i > 24); const int g = i % 25; std::vector<Pub> z(1, s2[g]); Game x{}; bets(x.b2, 2, z, 1, to1, line2, fold2, val2 + (size_t)g * V); x.b2.src[0] = upload(std::vector<int>{ g / 5 }); x.b2.src[1] = upload(std::vector<int>{ g % 5 * 5 + g / 5 }); auto a = played(z, 2);
     picks(x.p3, 3, a, 4, line2, to3); auto b = drawn(a, 3, 4); bets(x.b4, 4, b, 4, to3, line4, foldA, val4); auto c = played(b, 4); picks(x.p5, 5, c, 3, line4, to5); auto d = drawn(c, 5, 3); bets(x.b6, 6, d, 3, to5, nullptr, foldBuf, val6); games.push_back(x); }
   for (size_t i = 0; i < roots.size(); i++) { reg1.push_back(room<float>(6ull * DA * N1)); avg1.push_back(room<float>(6ull * DA * N1)); }
-  const int n = roots.size() * 25; rest.assign(n, nullptr); onCard.assign(n, false); int here = 0; size_t left = 0;
-  for (int i = 0; i < n; i++) { size_t fr, tot; CK(cudaMemGetInfo(&fr, &tot)); int g = i % 25; at(i / 25); bool busy = g / 5 > 0 && g / 5 < 4 && g % 5 > 0 && g % 5 < 4; if (busy && fr > all * 2 + (1500ull << 20)) { rest[i] = room<uint16_t>(all); onCard[i] = true; here++; } else { CK(cudaMallocHost(&rest[i], all * 2)); memset(rest[i], 0, all * 2); left += all * 2; } }
-  printf("%zu roots, %d games of %.0f MB at most; %d rest on the card, %.0f GB in main memory; %.1f GB on the card; %.0fs\n", roots.size(), n, (use(false), offs(7)) * 2 / 1e6 * (std::find(merged.begin(), merged.end(), false) != merged.end()) , here, left / 1e9, bytes / 1e9, clock_()); fflush(stdout); }
+  const int n = roots.size() * 25; shelf.start(n + 25, all, (size_t)LEAVE << 20); at(0);
+  printf("%zu roots, %d games of up to %.0f MB; room for %.1f GB of them on the card, the rest in main memory; %.1f GB on the card in all; %.0fs\n", roots.size(), n, all * 2 / 1e6, shelf.onCard * (double)Shelf::PIECE / 1e9, bytes / 1e9, clock_()); fflush(stdout); }
 
 struct Limit {
   Full F; Before B; float *VX, *VY; std::vector<std::vector<Vec>> got; std::vector<std::vector<Vec>> in; std::vector<double> share; Vec mass;
@@ -217,7 +243,7 @@ struct Limit {
   static void rates(const Vec &t, const Vec *b, int m, std::vector<float> &p) { p.assign(3 * N1, 0); for (int h = 0; h < N1; h++) { float z = 0; int k = 0; for (int a = 0; a < 3; a++) if (m >> a & 1) { p[a * N1 + h] = std::max(0.f, t[a * N1 + h]); z += p[a * N1 + h]; k++; } if (!(z > 0) && b) { for (int a = 0; a < 3; a++) if (m >> a & 1) { p[a * N1 + h] = std::max(0.f, (*b)[a * N1 + h]); z += p[a * N1 + h]; } } for (int a = 0; a < 3; a++) p[a * N1 + h] = !(m >> a & 1) ? 0 : z > 0 ? p[a * N1 + h] / z : 1.f / k; } }
   static int mask(const Node &x) { int m = 0; for (int a = 0; a < 3; a++) m |= (x.child[a] >= 0) << a; return m; }
   std::vector<Vec> P_; Vec worth;   // the strategy in use at each node; what each choice there wins over the whole hand
-  void reaches(int mode) { const int n = B.n.size(); P_.assign(n, Vec()); for (int s = 0; s < B.P; s++) { R[s].assign(n, Vec()); R[s][0] = F.dealt; }
+  void reaches(int mode) { CLOCK("before the draw"); const int n = B.n.size(); P_.assign(n, Vec()); for (int s = 0; s < B.P; s++) { R[s].assign(n, Vec()); R[s][0] = F.dealt; }
     for (int i = 0; i < n; i++) { const Node &x = B.n[i]; if (x.seat < 0) continue; if (mode == TRAIN) rates(B.reg[i], nullptr, mask(x), P_[i]); else rates(B.avg[i], &B.reg[i], mask(x), P_[i]); for (int a = 0; a < 3; a++) if (x.child[a] >= 0) for (int s = 0; s < B.P; s++) { Vec v = R[s][i]; if (s == x.seat) for (int h = 0; h < N1; h++) v[h] *= P_[i][a * N1 + h]; R[s][x.child[a]] = std::move(v); } }
     Vec flat; for (int s = 0; s < B.P; s++) for (auto &v : R[s]) flat.insert(flat.end(), v.begin(), v.end()); const int m = B.P * n; put(VX, flat); float one = 1, zero = 0; BL(cublasSgemm(BLAS, CUBLAS_OP_N, CUBLAS_OP_N, N1, m, N1, &one, F.DEAL, N1, VX, N1, &zero, VY, N1)); CK(cudaMemcpy(flat.data(), VY, flat.size() * 4, cudaMemcpyDeviceToHost));
     for (int s = 0; s < B.P; s++) { D[s].assign(n, Vec()); for (int i = 0; i < n; i++) D[s][i].assign(flat.begin() + ((size_t)s * n + i) * N1, flat.begin() + ((size_t)s * n + i + 1) * N1); }
@@ -269,11 +295,12 @@ struct Limit {
       if (x.seat < 0 && mode == VALUE) { if (spare.size() != B.n.size()) spare.assign(B.n.size(), 0), seen = spare; double y = 0, c = 0; for (int h = 0; h < N1; h++) y += (double)R[s][i][h] * o[h], c += (double)R[s][i][h] * W[s][i][h]; spare[i] += 100 * y; seen[i] = c; }
       v[i] = std::move(o); }
     double z = 0; for (int h = 0; h < N1; h++) z += (double)v[0][h] * F.dealt[h]; return z; }
-  std::vector<uint16_t *> kept;   // while finishing a root: its games' averages, at rest like regrets
-  void rootTrain(int r, int k, float w, std::vector<Vec> &out) { const bool keep = !kept.empty(); F.at(r); Vec in[2][2]; for (int me = 0; me < 2; me++) bring(r, me, in[me]); const double z[2] = { sum(in[0][0]), sum(in[1][1]) }; (void)z;
+  bool keep = false;   // while finishing a root: its games keep averages
+  void rootTrain(int r, int k, float w, std::vector<Vec> &out) { F.at(r); Vec in[2][2]; for (int me = 0; me < 2; me++) bring(r, me, in[me]); const double z[2] = { sum(in[0][0]), sum(in[1][1]) }; (void)z;
     // both seats' games from one trip down: his chances are scaled inside by what they carry
     for (int me = 0; me < 2; me++) { F.draws1(r, TRAIN, in[me]); if (!me) { Vec s0(25 * NW), s1(25 * NW); CK(cudaMemcpy(s0.data(), F.to1[0], 5ull * NW * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(s1.data(), F.to1[1], 25ull * NW * 4, cudaMemcpyDeviceToHost)); for (int g = 0; g < 25; g++) { double a = 0, b = 0; for (int h = 0; h < NW; h++) a += s0[(size_t)(g / 5) * NW + h], b += s1[(size_t)(g % 5 * 5 + g / 5) * NW + h]; share[r * 25 + g] = a * b; } } keepIn[me][0].resize(5 * NW); keepIn[me][1].resize(25 * NW); for (int q = 0; q < 2; q++) CK(cudaMemcpy(keepIn[me][q].data(), F.to1[q], keepIn[me][q].size() * 4, cudaMemcpyDeviceToHost)); }
-    for (int g = 0; g < 25; g++) { const int i = r * 25 + g; const double y = share[i]; const int every = keep || k < 20 || y > 1e-3 ? 1 : y > 1e-5 ? 3 : 8; if ((k + g) % every) continue; F.fetch(i); if (keep) F.fetchTo(kept[g], F.a0); for (int me = 0; me < 2; me++) { for (int q = 0; q < 2; q++) put(F.to1[q], keepIn[me][q]); F.play(r, g, me, TRAIN, w, keep ? F.a0 : nullptr); CK(cudaMemcpy(&got[r][me][(size_t)g * NW], F.val2 + (size_t)g * NW, NW * 4, cudaMemcpyDeviceToHost)); } F.store(i, k * 977 + i); if (keep) F.storeFrom(F.a0, kept[g], k * 7919 + i); done++; }
+    std::vector<int> due; for (int g = 0; g < 25; g++) { const double y = share[r * 25 + g]; const int every = keep || k < 20 || y > 1e-3 ? 1 : y > 1e-5 ? 3 : 8; if ((k + g) % every == 0) due.push_back(g); }
+    for (size_t n = 0; n < due.size(); n++) { const int g = due[n], i = r * 25 + g; F.fetch(i, F.r0); if (keep) F.fetch(F.averages(g), F.a0); for (int me = 0; me < 2; me++) { for (int q = 0; q < 2; q++) put(F.to1[q], keepIn[me][q]); F.play(r, g, me, TRAIN, w, keep ? F.a0 : nullptr); CK(cudaMemcpy(&got[r][me][(size_t)g * NW], F.val2 + (size_t)g * NW, NW * 4, cudaMemcpyDeviceToHost)); } F.store(i, F.r0, k * 977 + i); if (keep) F.store(F.averages(g), F.a0, k * 7919 + i); done++; }
     out.clear(); for (int me = 0; me < 2; me++) out.push_back(lift(r, me, F.back1(r, me, TRAIN, w, got[r][me], in[me][me]))); level(r, keep ? .15f : std::max(.15f, 1.f / (k + 1))); }
   Vec keepIn[2][2]; long done = 0;
   void start() { const int n = B.n.size(); VX = room<float>((size_t)B.P * n * N1); VY = room<float>((size_t)B.P * n * N1); if (B.P == 3) { X3 = room<float>((size_t)N1 * N1); Y3 = room<float>((size_t)N1 * N1); V3 = room<float>(N1); O3 = room<float>(N1); } B.reg.assign(n, Vec(3 * N1, 0)); B.avg = B.reg; got.assign(F.roots.size(), std::vector<Vec>(2, Vec(25 * NW, 0))); share.assign(F.roots.size() * 25, 1); }
@@ -303,31 +330,35 @@ void Limit::finish(int iters, double power, const std::string &path) {
   auto share16 = [&](const float *a, const float *r, int rows) { std::vector<uint16_t> o((size_t)rows * N1); for (int i = 0; i < N1; i++) { float z = 0; for (int x = 0; x < rows; x++) z += std::max(0.f, a[(size_t)x * N1 + i]); const float *t = z > 0 ? a : r; z = 0; for (int x = 0; x < rows; x++) z += std::max(0.f, t[(size_t)x * N1 + i]); for (int x = 0; x < rows; x++) o[(size_t)x * N1 + i] = z > 0 ? (uint16_t)(std::max(0.f, t[(size_t)x * N1 + i]) / z * 65535 + .5f) : 0; } ok &= fwrite(o.data(), 2, o.size(), f) == o.size(); };
   for (size_t i = 0; i < B.n.size(); i++) share16(B.avg[i].data(), B.reg[i].data(), 3);
   const long firsts = ftell(f); auto firstDraws = [&] { for (size_t r = 0; r < F.roots.size(); r++) { Vec a(6ull * DA * N1), g(a.size()); CK(cudaMemcpy(a.data(), F.avg1[r], a.size() * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(g.data(), F.reg1[r], g.size() * 4, cudaMemcpyDeviceToHost)); for (int s = 0; s < 6; s++) share16(&a[(size_t)s * DA * N1], &g[(size_t)s * DA * N1], DA); } }; firstDraws();   // again at the end, once they are known
-  reaches(VALUE); std::vector<std::vector<Vec>> v[2]; for (auto &x : v) x.resize(F.roots.size()); double gap = 0, t0 = clock_(); std::vector<uint8_t> o; Vec host[2]; std::thread writer; const int total = F.roots.size() * 25; int count = 0;
-  for (size_t r = 0; r < F.roots.size(); r++) { if (writer.joinable()) writer.join(); F.at(r); o.resize(F.all); for (auto &x : host) x.resize(F.all); Vec in[2][2]; std::vector<Vec> g2[2]; for (auto &x : g2) x.assign(2, Vec(25 * NW, 0));
-    if (kept.empty()) for (int g = 0; g < 25; g++) { uint16_t *x; use(false); CK(cudaMallocHost(&x, offs(7) * 2)); kept.push_back(x); } F.at(r); for (auto x : kept) memset(x, 0, F.all * 2);
-    CK(cudaMemset(F.avg1[r], 0, 6ull * DA * N1 * 4)); { std::vector<Vec> no; for (int k = 1; k <= iters; k++) rootTrain(r, k, (float)pow(k, power), no); }
-    for (int t = 0; t < 7; t++) { off = 0; if (t) level(r, t < 3 ? 1.f : .7f); for (int me = 0; me < 2; me++) { bring(r, me, in[me]); F.draws1(r, VALUE, in[me]); for (int q = 0; q < 2; q++) { keepIn[me][q].resize((q ? 25 : 5) * NW); CK(cudaMemcpy(keepIn[me][q].data(), F.to1[q], keepIn[me][q].size() * 4, cudaMemcpyDeviceToHost)); } } if (t == 1 || t == 6) printf("%s: pots weigh %.4f off\n", F.roots[r].name.c_str(), off); }
-    double here = 0; for (int g = 0; g < 25; g++) { F.fetch(r * 25 + g); F.fetchTo(kept[g], F.a0); auto side = [&](int me) { for (int q = 0; q < 2; q++) put(F.to1[q], keepIn[me][q]); };
-      for (int me = 0; me < 2; me++) for (int m = 0; m < 2; m++) { side(me); F.play(r, g, me, m ? BEST : VALUE, 0, F.a0); CK(cudaMemcpy(&g2[m][me][(size_t)g * NW], F.val2 + (size_t)g * NW, NW * 4, cudaMemcpyDeviceToHost)); const float *mine = &keepIn[me][me][(size_t)(me ? g % 5 * 5 + g / 5 : g / 5) * NW]; for (int x = 0; x < NW; x++) here += (m ? 100. : -100.) * mine[x] * g2[m][me][(size_t)g * NW + x]; }
+  reaches(VALUE); keep = true; std::vector<std::vector<Vec>> v[3]; for (auto &x : v) x.resize(F.roots.size()); double gap = 0, t0 = clock_(); std::vector<uint8_t> o; Vec host[2]; std::thread writer; const int total = F.roots.size() * 25; int count = 0;
+  for (size_t r = 0; r < F.roots.size(); r++) { if (writer.joinable()) writer.join(); F.at(r); o.resize(F.all); for (auto &x : host) x.resize(F.all); Vec in[2][2]; std::vector<Vec> g2[3]; for (auto &x : g2) x.assign(2, Vec(25 * NW, 0));
+    for (int g = 0; g < 25; g++) { if (r) F.shelf.forget((int)(r - 1) * 25 + g); F.shelf.forget(F.averages(g)); }
+    auto bringing = [&] { for (int me = 0; me < 2; me++) { bring(r, me, in[me]); F.draws1(r, VALUE, in[me]); for (int q = 0; q < 2; q++) { keepIn[me][q].resize((q ? 25 : 5) * NW); CK(cudaMemcpy(keepIn[me][q].data(), F.to1[q], keepIn[me][q].size() * 4, cudaMemcpyDeviceToHost)); } } };
+    auto price = [&](int g) { double x = 0; F.fetch((int)r * 25 + g, F.r0); F.fetch(F.averages(g), F.a0); for (int me = 0; me < 2; me++) for (int m = 0; m < 3; m++) { for (int q = 0; q < 2; q++) put(F.to1[q], keepIn[me][q]);
+      F.play(r, g, me, m ? BEST : VALUE, 0, F.a0, m == 2 ? 4 : 7); CK(cudaMemcpy(&g2[m][me][(size_t)g * NW], F.val2 + (size_t)g * NW, NW * 4, cudaMemcpyDeviceToHost)); const float *mine = &keepIn[me][me][(size_t)(me ? g % 5 * 5 + g / 5 : g / 5) * NW]; if (m < 2) for (int h = 0; h < NW; h++) x += (m ? 100. : -100.) * mine[h] * g2[m][me][(size_t)g * NW + h]; } return x; };
+    CK(cudaMemset(F.avg1[r], 0, 6ull * DA * N1 * 4)); { std::vector<Vec> no; for (int k = 1; k <= iters; k++) { rootTrain(r, k, (float)pow(k, power), no);
+        // Halfway, what a best opponent finds there: if that hardly falls from here on, more passes will not help.
+        if (k == iters / 2 && k > 1) { bringing(); double x = 0; for (int g = 0; g < 25; g++) x += price(g); printf("%s: leaves %.4f after %d of %d passes\n", F.roots[r].name.c_str(), x, k, iters); fflush(stdout); } } }
+    for (int t = 0; t < 7; t++) { off = 0; if (t) level(r, t < 3 ? 1.f : .7f); bringing(); if (t == 1 || t == 6) printf("%s: pots weigh %.4f off\n", F.roots[r].name.c_str(), off); }
+    double here = 0; for (int g = 0; g < 25; g++) { here += price(g);
       if (writer.joinable()) writer.join(); CK(cudaMemcpy(host[0].data(), F.a0, F.all * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(host[1].data(), F.r0, F.all * 4, cudaMemcpyDeviceToHost));
       writer = std::thread([&] { for (int st = 2; st < 7; st++) { const size_t W = widthAt(st), rows = st & 1 ? DA : FROWS, off = offs(st), cnt = (offs(st + 1) - off) / (rows * W); const int nodes = st & 1 ? 1 : 10, na = st & 1 ? DA : 3; std::atomic<size_t> next(0); std::vector<std::thread> th;
-          for (int t = 0; t < 16; t++) th.emplace_back([&] { for (size_t x; (x = next++) < cnt;) { size_t at = off + x * rows * W; for (int nd = 0; nd < nodes; nd++) for (size_t c = 0; c < W; c++) { float p[MAXA], z = 0; for (int b = 0; b < 2 && !(z > 0); b++) { z = 0; for (int a = 0; a < na; a++) { int row = st & 1 ? a : FROW[nd][a]; p[a] = row < 0 ? 0 : std::max(0.f, host[b][at + row * W + c]); z += p[a]; } } for (int a = 0; a < na; a++) { int row = st & 1 ? a : FROW[nd][a]; if (row >= 0) o[at + row * W + c] = z > 0 ? (uint8_t)(p[a] / z * 255 + .5f) : 0; } } } }); for (auto &t : th) t.join(); }
+          for (int t = 0; t < THREADS; t++) th.emplace_back([&] { for (size_t x; (x = next++) < cnt;) { size_t at = off + x * rows * W; for (int nd = 0; nd < nodes; nd++) for (size_t c = 0; c < W; c++) { float p[MAXA], z = 0; for (int b = 0; b < 2 && !(z > 0); b++) { z = 0; for (int a = 0; a < na; a++) { int row = st & 1 ? a : FROW[nd][a]; p[a] = row < 0 ? 0 : std::max(0.f, host[b][at + row * W + c]); z += p[a]; } } for (int a = 0; a < na; a++) { int row = st & 1 ? a : FROW[nd][a]; if (row >= 0) o[at + row * W + c] = z > 0 ? (uint8_t)(p[a] / z * 255 + .5f) : 0; } } } }); for (auto &t : th) t.join(); }
         ok &= fwrite(o.data(), 1, o.size(), f) == o.size(); }); count++; }
     for (int me = 0; me < 2; me++) { v[0][r].push_back(lift(r, me, F.back1(r, me, VALUE, 0, g2[0][me], in[me][me]))); firstWorth(r, me, in[me][me]); }
-    for (int me = 0; me < 2; me++) v[1][r].push_back(lift(r, me, F.back1(r, me, BEST, 0, g2[1][me], in[me][me]))); gap += here; printf("finished %d of %d games: %s leaves %.4f, %.4f so far, bb/100 all seats; %.0fs\n", count, total, F.roots[r].name.c_str(), here, gap, clock_() - t0); fflush(stdout); }
+    for (int m = 1; m < 3; m++) for (int me = 0; me < 2; me++) v[m][r].push_back(lift(r, me, F.back1(r, me, BEST, 0, g2[m][me], in[me][me]))); gap += here; printf("finished %d of %d games: %s leaves %.4f, %.4f so far, bb/100 all seats; %.0fs\n", count, total, F.roots[r].name.c_str(), here, gap, clock_() - t0); fflush(stdout); }
   if (writer.joinable()) writer.join(); ok &= fseek(f, firsts, SEEK_SET) == 0; firstDraws(); ok &= fclose(f) == 0; if (!ok || rename((path + ".part").c_str(), path.c_str())) { fprintf(stderr, "cannot write %s\n", path.c_str()); exit(1); }
-  worth.assign(B.n.size() * 3 * N1, 0); double z = 0, e = 0; auto a = across(v[0]), b = across(v[1]); for (int s = 0; s < B.P; s++) { double x = 100 * settle(s, VALUE, 0, a[s]), y = 100 * settle(s, BEST, 0, b[s]); z += x; e += y - x; printf("%-3s wins %+.3f bb/100; best alone %.3f more\n", B.who(s), x, y - x); } { FILE *g = fopen((path + ".worth").c_str(), "wb"); if (!g || fwrite(worth.data(), 4, worth.size(), g) != worth.size() || fwrite(first.data(), 4, first.size(), g) != first.size() || (!B.leaves.empty() && fwrite(B.leafV[0].data(), 4, 3 * N1, g) != 3 * (size_t)N1) || fclose(g)) { fprintf(stderr, "cannot write %s.worth\n", path.c_str()); exit(1); } } for (size_t i = 0; i < spare.size(); i++) if (B.n[i].seat < 0) printf("  %-34s %6.2f%% of deals, seats win %+.4f between them\n", B.n[i].line.c_str(), 100 * seen[i], spare[i]); tell3(); printf("sum %+.3f; exploitability %.3f bb/100 a seat\nsaved %s\n", z, e / B.P, path.c_str()); fflush(stdout); }
+  worth.assign(B.n.size() * 3 * N1, 0); double z = 0, e = 0, early = 0; auto a = across(v[0]), b = across(v[1]), c = across(v[2]); for (int s = 0; s < B.P; s++) { double x = 100 * settle(s, VALUE, 0, a[s]), y = 100 * settle(s, BEST, 0, b[s]); z += x; e += y - x; early += 100 * settle(s, BEST, 0, c[s]) - x; printf("%-3s wins %+.3f bb/100; best alone %.3f more\n", B.who(s), x, y - x); } { FILE *g = fopen((path + ".worth").c_str(), "wb"); if (!g || fwrite(worth.data(), 4, worth.size(), g) != worth.size() || fwrite(first.data(), 4, first.size(), g) != first.size() || (!B.leaves.empty() && fwrite(B.leafV[0].data(), 4, 3 * N1, g) != 3 * (size_t)N1) || fclose(g)) { fprintf(stderr, "cannot write %s.worth\n", path.c_str()); exit(1); } } for (size_t i = 0; i < spare.size(); i++) if (B.n[i].seat < 0) printf("  %-34s %6.2f%% of deals, seats win %+.4f between them\n", B.n[i].line.c_str(), 100 * seen[i], spare[i]); tell3(); printf("sum %+.3f; exploitability %.3f bb/100 a seat, %.3f of it up to the second draw\nsaved %s\n", z, e / B.P, early / B.P, path.c_str()); fflush(stdout); }
 
 int main(int argc, char **argv) {
   std::string tables, out; int players = 2, iters = 500, every = 25, fin = 100; double power = 2, until = 1e18;
-  for (int i = 1; i < argc; i++) { std::string a = argv[i]; if (a == "--merge") { MERGE = true; continue; } auto val = [&] { if (++i >= argc) { fprintf(stderr, "%s needs a value\n", a.c_str()); exit(1); } return argv[i]; };
-    if (a == "--tables") tables = val(); else if (a == "--players") players = atoi(val()); else if (a == "--iters") iters = atoi(val()); else if (a == "--every") every = atoi(val()); else if (a == "--finish") fin = atoi(val()); else if (a == "--power") power = atof(val()); else if (a == "--minutes") until = 60 * atof(val()); else if (a == "--out") out = val(); else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; } }
-  if (tables.empty() || players < 2 || players > 3) { fprintf(stderr, "limit --tables file --players 2|3 [--merge] [--iters n] [--minutes m] --out name\n"); return 1; } clock_();
+  for (int i = 1; i < argc; i++) { std::string a = argv[i]; if (a == "--merge" || a == "--merge-all") { MERGE = true; ALL |= a.size() > 7; continue; } auto val = [&] { if (++i >= argc) { fprintf(stderr, "%s needs a value\n", a.c_str()); exit(1); } return argv[i]; };
+    if (a == "--tables") tables = val(); else if (a == "--leave") LEAVE = atoi(val()); else if (a == "--players") players = atoi(val()); else if (a == "--iters") iters = atoi(val()); else if (a == "--every") every = atoi(val()); else if (a == "--finish") fin = atoi(val()); else if (a == "--power") power = atof(val()); else if (a == "--minutes") until = 60 * atof(val()); else if (a == "--out") out = val(); else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; } }
+  if (tables.empty() || players < 2 || players > 3) { fprintf(stderr, "limit --tables file --players 2|3 [--merge | --merge-all] [--iters n] [--minutes m] --out name\n"); return 1; } clock_();
   Tree t{}; int folds = 0; for (int n = 0; n < 10; n++) { t.who[n] = POST.who[n]; for (int a = 0; a < 3; a++) { int x = POST.next[n][a]; if (x == -1) { t.foldPay[folds] = POST.foldPay[n]; t.foldBy[folds] = POST.who[n]; x = 109 + folds++; } else if (x < -1 && x != -99) x = 100 - x - 2; t.next[n][a] = x; t.row[n][a] = FROW[n][a]; } }
   const int ord[10] = { 0, 1, 2, 6, 3, 7, 4, 8, 5, 9 }; memcpy(t.order, ord, sizeof ord); for (int l = 0; l < 9; l++) t.linePay[l] = POST.linePay[l]; CK(cudaMemcpyToSymbol(TR, &t, sizeof t)); BL(cublasCreate(&BLAS));
   static Limit L; L.F.load(tables); L.B.start(players); L.F.roots = L.B.roots;
   for (auto &x : L.F.roots) printf("root %s: %s-%s, %g each, %g dead\n", x.name.c_str(), L.B.who(x.p), L.B.who(x.q), x.c, x.dead);
   for (auto &x : L.B.leaves) printf("three in the pot, no more bets: %s\n", x.c_str()); L.F.build(); L.start(); double t0 = clock_();
-  for (int k = 1; k <= iters; k++) { L.pass(k, (float)pow(k, power)); const bool stop = clock_() - t0 > until; if (k == 2 || k % every == 0 || k == iters || stop) { printf("pass %d, %.0fs, %.1f games a pass:", k, clock_() - t0, L.done / (double)k); double z = 0; for (int s = 0; s < players; s++) { printf(" %s %+.2f", L.B.who(s), 100 * L.last[s]); z += 100 * L.last[s]; } printf(" (sum %+.3f; pots %.3f off)\n", z, L.off); L.off = 0; if (k % (4 * every) == 0 || k == iters || stop) { L.tell(); L.tell3(); } fflush(stdout); } if (stop) break; }
+  for (int k = 1; k <= iters; k++) { L.pass(k, (float)pow(k, power)); const bool stop = clock_() - t0 > until; if (k == 2 || k % every == 0 || k == iters || stop) { printf("pass %d, %.0fs, %.1f games a pass:", k, clock_() - t0, L.done / (double)k); double z = 0; for (int s = 0; s < players; s++) { printf(" %s %+.2f", L.B.who(s), 100 * L.last[s]); z += 100 * L.last[s]; } printf(" (sum %+.3f; pots %.3f off); %.1f GB of regrets, %.1f in main memory\n", z, L.off, L.F.shelf.all(), L.F.shelf.main()); L.off = 0; if (k % (4 * every) == 0 || k == iters || stop) { L.tell(); L.tell3(); Timer::tell(k); } fflush(stdout); } if (stop) break; }
   if (!out.empty()) L.finish(fin, power, out + ".bin"); return 0; }

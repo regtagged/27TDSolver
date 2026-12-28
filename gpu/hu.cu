@@ -437,6 +437,7 @@ int main(int argc, char **argv) {
   View sol{}, fine{}; open(respAbs.empty() ? abs : respAbs, fine, 1); open(abs, sol, 0);
   sol.only = fine.only = -1; sol.hist = hist; fine.hist = respHist; sol.m1 = merge[0]; sol.m2 = merge[1]; sol.m3 = merge[2]; fine.m1 = respMerge[0]; fine.m2 = respMerge[1]; fine.m3 = respMerge[2];
   for (int n = 0; n < 20; n++) for (int k = 0; k < 6; k++) g.choose[n][k] = k == 0 ? 1 : n == 0 ? 0 : g.choose[n-1][k-1] + g.choose[n-1][k];
+  const char *R = g.NC == 6175 ? "A23456789TJQK" : "23456789TJQKA";   // A-5 has a class for each set of ranks, the ace lowest
   g.pre = PRE; g.post = POST; for (int d = 0; d < 3; d++) g.cap[d] = caps[d]; g.noLimp = noLimp; g.lines = noLimp ? 3 : 7; g.mix = mix; sizes(g, sol); sizes(g, fine);
   auto point = [&](View &v, int w, bool gpu) { const uint16_t **to[3] = { &v.bk3, &v.bk4, &v.bk6 }; for (int i = 0; i < 3; i++) *to[i] = gpu ? upload(own[w][i]) : own[w][i].data(); };
   if (self) { g.cid = cid.data(); g.strength = str.data(); g.keep = keep.data(); point(sol, 0, false); point(fine, 1, false); int bad = 0;
@@ -482,9 +483,9 @@ int main(int argc, char **argv) {
     fprintf(q, "node,hand,flush,combos,keep1,keep2,keep3,keep4,fold,call,raise,ev_fold,ev_call,ev_raise,samples\n");
     for (int nd = 0; nd < 8; nd++) for (int c = 0; c < g.NC; c++) {
       const float *s = &a[((size_t)nd * g.NC + c) * 3]; double *v = &ev[((size_t)nd * g.NC + c) * 4]; double z = s[0] + (double)s[1] + s[2], m = v[3] > 0 ? v[3] : 1;
-      fprintf(q, "%d,", nd); for (int i = 4; i >= 0; i--) fputc("23456789TJQKA"[ranks[c * 5 + i]], q);
+      fprintf(q, "%d,", nd); for (int i = 4; i >= 0; i--) fputc(R[ranks[c * 5 + i]], q);
       fprintf(q, ",%d,%u", c >= 6175, combos[c]);
-      for (int k = 1; k < 5; k++) { fputc(',', q); for (int i = 4; i >= 0; i--) if (keep[c * 6 + k] >> i & 1) fputc("23456789TJQKA"[ranks[c * 5 + i]], q); }
+      for (int k = 1; k < 5; k++) { fputc(',', q); for (int i = 4; i >= 0; i--) if (keep[c * 6 + k] >> i & 1) fputc(R[ranks[c * 5 + i]], q); }
       for (int i = 0; i < 3; i++) fprintf(q, ",%.4f", z > 0 ? s[i] / z : 0); for (int i = 0; i < 3; i++) fprintf(q, ",%.4f", v[i] / m); fprintf(q, ",%.0f\n", v[3]); }
     fclose(q); printf("wrote %s\n", path.c_str()); fflush(stdout);
   };
@@ -501,9 +502,13 @@ int main(int argc, char **argv) {
 static int fails = 0;
 #define T(c, ...) do { if (!(c)) { fails++; printf("FAIL " __VA_ARGS__); printf("\n"); } } while (0)
 static int selftest(Game g, const std::vector<uint16_t> &str, const std::vector<uint8_t> &) {
-  Game *G = &g; auto cls = [&](const char *t, const char *su) { Hand h{}; for (int i = 0; i < 5; i++) h.c[i] = (uint8_t)((strchr("23456789TJQKA", t[i]) - "23456789TJQKA") * 4 + su[i] - '0'); classify(*G, h); return (int)str[h.cls]; };
-  T(cls("75432", "01230") == 0, "7-5 is not the nuts");
-  const char *asc[][2] = { {"75432","01230"},{"76432","01230"},{"85432","01230"},{"A5432","01230"},{"22345","01230"},{"76543","01230"},{"75432","00000"},{"22233","01201"},{"22223","01230"},{"76543","11111"} };
+  const bool ace = g.NC == 6175; const char *R = ace ? "A23456789TJQK" : "23456789TJQKA";
+  Game *G = &g; auto cls = [&](const char *t, const char *su) { Hand h{}; for (int i = 0; i < 5; i++) h.c[i] = (uint8_t)((strchr(R, t[i]) - R) * 4 + su[i] - '0'); classify(*G, h); return (int)str[h.cls]; };
+  T(cls(ace ? "5432A" : "75432", "01230") == 0, "the best hand is not the nuts");
+  const char *asc27[][2] = { {"75432","01230"},{"76432","01230"},{"85432","01230"},{"A5432","01230"},{"22345","01230"},{"76543","01230"},{"75432","00000"},{"22233","01201"},{"22223","01230"},{"76543","11111"} };
+  // In A-5 straights and flushes are as good as any other hand of their ranks, and aces are the lowest pair.
+  const char *ascA5[][2] = { {"5432A","01230"},{"6432A","00000"},{"65432","01230"},{"7432A","01230"},{"98765","01230"},{"KQJT9","11111"},{"AA234","01230"},{"22A34","01230"},{"KKQJT","01230"},{"AA223","01230"} };
+  auto asc = ace ? ascA5 : asc27; if (ace) T(cls("65432", "00000") == cls("65432", "01230"), "a flush is not its ranks");
   for (int i = 1; i < 10; i++) T(cls(asc[i-1][0], asc[i-1][1]) < cls(asc[i][0], asc[i][1]), "%s should beat %s", asc[i-1][0], asc[i][0]);
   // Every table index is in range, and two decisions share a slot only when what is
   // remembered about them is the same.

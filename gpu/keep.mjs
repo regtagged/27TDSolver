@@ -1,8 +1,9 @@
 /**
- * Solves late spots of heads-up 2-7 in full beforehand, and saves them for the trainer (trainer/kept.js).
+ * Solves late spots of heads-up 2-7 or A-5 in full beforehand, and saves them for the trainer (trainer/kept.js).
  *   node gpu/keep.mjs solves/web out 4 solves/late-spots.json 0 12 [hands kept a side]     the first 12 spots of the round in solves/late-spots.json, commonest first (counted over 27 million hands of the solve against itself)
  * POOLS=400: hands are dealt up to so many times over (50,000 each) to find enough different ones that fit the bets. With 6 most rare spots were solved from the same few
  * hands used again and again, and gave up far more. BOOK=folder takes the rounds before from there and not from the folder being made.
+ * GAME=ace-five solves that game's; gpu/late-spots.mjs lists its spots.
  * SHARD=1/3 does every third of them, so several can run at once. It can be stopped at any time and started again.
  * Do the rounds in order: who still holds what at the last draw goes by the bets saved before it. Spots that are there already are left alone.
  */
@@ -14,7 +15,7 @@ import { Kept, slots, writeSpot } from '../trainer/kept.js';
 import { Turn } from '../trainer/turn.js';
 import { card } from './card.mjs';
 
-const NO = -99; const PRE = { who: [1, 0, 0, 1, 0], next: [[-1, 1, 2], [NO, -2, 5], [-1, -3, 3], [-1, -4, 4], [-1, -5, NO]] };
+const NO = -99; export const PRE = { who: [1, 0, 0, 1, 0], next: [[-1, 1, 2], [NO, -2, 5], [-1, -3, 3], [-1, -4, 4], [-1, -5, NO]] };
 // Hands a side, passes. After the second draw 12,000 is what fits a card of 8 GB with every pair of hands counted.
 const SIZE = { 4: [Number(process.env.L4 ?? 12000), 120], 5: [24000, 150], 6: [40000, 150] };
 
@@ -86,7 +87,7 @@ export function joinSpots(files) {
 export const folder = (v, dir) => new Kept(v, (id) => { const f = `${dir}/${id}.gz`; return existsSync(f) ? new Uint8Array(gunzipSync(readFileSync(f))) : null; });
 
 if (process.argv[1]?.endsWith('keep.mjs')) {
-  const [dir, out, st, keys, from, to, keep = '8000'] = process.argv.slice(2); const v = await open(dir, 'seven'); mkdirSync(out, { recursive: true }); v.book = folder(v, process.env.BOOK ?? out); v.pools = Number(process.env.POOLS ?? 400); const gpu = await card(new URL('./card', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'));
+  const [dir, out, st, keys, from, to, keep = '8000'] = process.argv.slice(2); const v = await open(dir, process.env.GAME ?? 'seven'); mkdirSync(out, { recursive: true }); v.book = folder(v, process.env.BOOK ?? out); v.pools = Number(process.env.POOLS ?? 400); const gpu = await card(new URL('./card', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'));
   const list = JSON.parse(readFileSync(keys))[st].slice(Number(from), Number(to)); let made = 0; let size = 0; const t0 = Date.now(); let bad = 0; const [mine, of] = (process.env.SHARD ?? '0/1').split('/').map(Number);
   for (const [i, key] of list.entries()) { if (i % of !== mine) continue; const id = Number(st) * 2 ** 32 + key; const f = `${out}/${id}.gz`; if (existsSync(f)) continue; const x = await solveSpot(v, gpu, id, Number(keep)); if (!x) { bad += 1; continue; } const z = gzipSync(x, { level: 6 }); writeFileSync(`${f}.part`, z); for (let n = 0; ; n++) try { renameSync(`${f}.part`, f); break; } catch (e) { if (n > 20) throw e; await new Promise((r) => setTimeout(r, 250)); } /* another program may be looking at the file */ size += z.length; made += 1; }
   console.log(`round ${st}: ${made} spots, ${bad} too rare; ${((Date.now() - t0) / 1000 / Math.max(1, made)).toFixed(1)} s and ${(size / 1e6 / Math.max(1, made)).toFixed(2)} MB each`); gpu.close();

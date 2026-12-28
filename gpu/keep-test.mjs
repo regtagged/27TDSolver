@@ -6,6 +6,7 @@
  * DEAL=1 with it: spots come from hands dealt out, so as often as in play; one with no file is counted and left out.
  * SETS=folder,folder,... holds more solves of the same spots: a name sum2 in the list plays from the first two put together, sum2near24 from the 24 hands most alike.
  * SPOTS=id,id,... scores just these spots, in that order. TURNS=20 stops after so many hands dealt.
+ * Three-handed games: spots as they are dealt; FROM=an empty folder, FEWS=0,0 and 99999999 for the saved hands score just the live solve, in any game.
  * Prints bb/100 a seat given up in that round alone: stored, live (those hands learned in the solve), and with so many saved hands.
  */
 import { mixed, beaten, beatenExact, open, spot } from './late.mjs';
@@ -20,7 +21,7 @@ import { gunzipSync } from 'node:zlib';
 const [dir, game, st, secs, seed, size, list = '24000,8000,3000'] = process.argv.slice(2); const stage = Number(st); let x = Number(seed) * 7919 >>> 0;
 Math.random = () => { x = (x + 0x6D2B79F5) >>> 0; let t = x; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const [L, passes] = size.split('x').map(Number); const [A, B, att] = (process.env.SCORERS ?? (stage === 6 ? '8000,5000,2500' : '5000,3000,1500')).split(',').map(Number);
-const v = await open(dir, game); v.seed = x; const here = new URL('.', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'); const gpu = await card(`${here}card`);
+const THREE = game.startsWith('three'); const v = await open(dir, game); v.seed = x; const here = new URL('.', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'); const gpu = await card(`${here}card`);
 const FROM = process.env.FROM; if (FROM) v.book = folder(v, FROM); const LIST = process.env.SPOTS?.split(',').map(Number); const ids = LIST ?? (FROM ? readdirSync(FROM).map((f) => Number(f.split('.')[0])).filter((id) => Math.floor(id / 2 ** 32) === stage) : []);
 // The hands that score are drawn apart from those solved: one spread() has a limited pool, and by the last bets nine in ten of its hands would be copies of solved ones.
 const joined = (a, b) => Object.fromEntries(Object.keys(a).filter((k) => ArrayBuffer.isView(a[k])).map((k) => { const o = new a[k].constructor(a[k].length + b[k].length); o.set(a[k]); o.set(b[k], a[k].length); return [k, o]; }));
@@ -31,8 +32,8 @@ let dealMs = 0; const DEAL = FROM && !LIST && process.env.DEAL; let bare = 0; le
 const SETS = (process.env.SETS ?? '').split(',').filter(Boolean); const TURNS = Number(process.env.TURNS ?? Infinity); const joint = (s, many, near) => { const k = new Kept(v, (id) => joinSpots(SETS.slice(0, many).map((f) => new Uint8Array(gunzipSync(readFileSync(`${f}/${id}.gz`)))))).at(s, stage); if (near) for (const m of k.sides) Object.assign(m, { near, best: new Float64Array(near), who: new Int32Array(near) }); return k; };
 const save = () => process.env.OUT && writeFileSync(process.env.OUT, JSON.stringify({ stage, dealt, rows }));
 while (Date.now() < end && turn < TURNS) {
-  if (FROM && !DEAL && !ids.length) break; if (DEAL) { x = (Number(seed) * 7919 + 104729 * turn) >>> 0; turn += 1; } // the same spots whatever scores them
-   const { d, dealt: k } = FROM && !DEAL ? { d: arrive(v, ids.splice(LIST ? 0 : Math.floor(Math.random() * ids.length), 1)[0]), dealt: 1 } : spot(v, stage); dealt += k; if (DEAL && !v.book.at(d.s, stage)) { bare += 1; continue; } const hands = [0, 1].map((q) => { const td = performance.now(); const one = d.spread(q, L); dealMs += performance.now() - td; v.pools = SCORED; v.patience = Infinity; v.book.few = FEWS[1]; const two = one && [A, B, att].map((n) => d.spread(q, n)); v.pools = SOLVED; v.patience = 1500; v.book.few = FEWS[0]; return two?.every(Boolean) && two.reduce((x, y) => joined(x, mixed(y, v.size)), mixed(one, v.size)); }); if (!hands[0] || !hands[1]) continue;
+  if (FROM && !DEAL && !THREE && !ids.length) break; if (DEAL || THREE) { x = (Number(seed) * 7919 + 104729 * turn) >>> 0; v.seed = x; turn += 1; } // the same spots whatever scores them
+   const { d, dealt: k } = FROM && !DEAL && !THREE ? { d: arrive(v, ids.splice(LIST ? 0 : Math.floor(Math.random() * ids.length), 1)[0]), dealt: 1 } : spot(v, stage, THREE); dealt += k; if (DEAL && !v.book.at(d.s, stage)) { bare += 1; continue; } const hands = [0, 1].map((q) => { const td = performance.now(); const one = d.spread(q, L); dealMs += performance.now() - td; v.pools = SCORED; v.patience = Infinity; v.book.few = FEWS[1]; const two = one && [A, B, att].map((n) => d.spread(q, n)); v.pools = SOLVED; v.patience = 1500; v.book.few = FEWS[0]; return two?.every(Boolean) && two.reduce((x, y) => joined(x, mixed(y, v.size)), mixed(one, v.size)); }); if (!hands[0] || !hands[1]) continue;
   let mass = 0; const p0 = L + A; for (let i = 0; i < att; i += 1) for (let j = 0; j < B; j += 1) mass += !(hands[0].lo[p0 + B + i] & hands[1].lo[p0 + j] || hands[0].hi[p0 + B + i] & hands[1].hi[p0 + j]); mass /= att * B;
   const from = stage === 6 ? riverFrom(v, d.s, hands, L) : turnFrom(v, d.s, hands, L, L + A + B); const row = { mass, of: {}, turn, id: Kept.id(d.s, stage), took: k }; const t = new Turn(gpu, { ...from, exact: true }); if (stage === 4) { t.some = 4096; }
   const score = async (src) => (stage === 6 ? beatenExact(v, from.tree, d.s.c, hands, src, L, A, B) : beaten(t, src, L, A, B, true));

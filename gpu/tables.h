@@ -3,18 +3,27 @@
 // The hands are those a saved heads-up strategy plays. The game's header comes first and gives
 // CARDS a hand, N1 values best first, BINS versions of each, DA ways to draw, and its own play.
 #pragma once
+#ifndef THREADS
+#define THREADS 20
+#endif
+#ifndef LASTOF
+#define LASTOF(h) R.last[(h).cls]   // the group of a hand in the last round
+#endif
+#ifndef SOME
+#define SOME 1500                   // draws of three or more tried for each hand
+#endif
 enum { G6 = 64, HISTORIES = 9 + 144 + 1296 };
 struct Tables {
-  int N6 = N1; std::vector<float> dealt, T[3][DA], C, deal;      // T[d][k][hand * width + what it becomes]; C[history][64][64]; deal: beside an average hand
+  int N6 = N1; std::vector<float> dealt, T[3][DA], C, deal, pay;      // T[d][k][hand * width + what it becomes]; C[history][64][64]; deal: beside an average hand; pay: where the pot is split, what one last group wins from another
   std::vector<int> pat[3], group[3], first6, last;               // pat: what a hand is after throwing nothing; last: value to group of the last round
-  bool write(const std::string &path) const { FILE *f = fopen(path.c_str(), "wb"); if (!f) return false; bool ok = true; auto put = [&](const auto &v) { u64 n = v.size(); ok &= fwrite(&n, 8, 1, f) == 1 && fwrite(v.data(), sizeof v[0], n, f) == n; }; int h[5] = { N1, BINS, N6, DA, 27 }; ok &= fwrite(h, 4, 5, f) == 5;
-    put(dealt); put(C); put(deal); for (auto &x : pat) put(x); for (auto &x : group) put(x); put(first6); put(last); for (auto &x : T) for (int k = 1; k < DA; k++) put(x[k]); return fclose(f) == 0 && ok; } };
+  bool write(const std::string &path) const { FILE *f = fopen(path.c_str(), "wb"); if (!f) return false; bool ok = true; auto put = [&](const auto &v) { u64 n = v.size(); ok &= fwrite(&n, 8, 1, f) == 1 && fwrite(v.data(), sizeof v[0], n, f) == n; }; int h[5] = { N1, BINS, N6, DA, pay.empty() ? 27 : 28 }; ok &= fwrite(h, 4, 5, f) == 5;
+    put(dealt); put(C); put(deal); for (auto &x : pat) put(x); for (auto &x : group) put(x); put(first6); put(last); for (auto &x : T) for (int k = 1; k < DA; k++) put(x[k]); if (!pay.empty()) put(T[2][0]), put(pay); return fclose(f) == 0 && ok; } };
 static double clock_() { static auto t0 = std::chrono::steady_clock::now(); return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
 
 // `last`, if given, maps each value to its group in the last round, in order of strength.
 static Tables makeTables(u64 GAMES, const std::vector<int> &last = {}) {
   Tables R; R.dealt = DEALT; R.last = last; if (last.empty()) { R.last.resize(N1); std::iota(R.last.begin(), R.last.end(), 0); } const int N6 = R.N6 = R.last.back() + 1;
-  const int T_ = 20, REPS = 160, nh = HISTORIES; const size_t KEEP = 120000; struct Held { u64 gone; uint16_t w; }; typedef std::vector<std::vector<Held>> Pool; typedef std::vector<std::vector<Hand>> Reps;
+  const int T_ = THREADS, REPS = 160, nh = HISTORIES; const size_t KEEP = 120000; struct Held { u64 gone; uint16_t w; }; typedef std::vector<std::vector<Held>> Pool; typedef std::vector<std::vector<Hand>> Reps;
   Pool pool[2]; for (auto &x : pool) x.resize(nh); Reps rep[3]; for (int d = 0; d < 3; d++) rep[d].resize(d ? NW : N1); std::vector<double> h6(N6, 0), h2(NW, 0), h4(NW, 0); std::vector<std::thread> th; std::mutex mu;
   for (int t = 0; t < T_; t++) th.emplace_back([&, t] { Pool mine[2]; for (auto &x : mine) x.resize(nh); Reps rp[3]; for (int d = 0; d < 3; d++) rp[d].resize(d ? NW : N1); std::vector<double> a(N6, 0), b(NW, 0), e(NW, 0); Rng r{ 4242 + t * 1000003ull }; const size_t cap = KEEP / T_ + 1, rc = REPS / T_ + 1; float p[DA];
     for (u64 n = 0; n < GAMES / T_; n++) { Pub s; Hand h[2]; deal(h, r); bool done = false; int k2 = 0;
@@ -22,7 +31,7 @@ static Tables makeTables(u64 GAMES, const std::vector<int> &last = {}) {
         if (st & 1) { int d = st >> 1, k[2];
           for (int q = 0; q < 2; q++) { auto &v = rp[d][d ? wide(h[q], d) : h[q].cls]; if (v.size() < rc) v.push_back(h[q]); strategy(s, st, q ? 1 + k[0] : 0, h[q], p); for (int x = 0; x < DA; x++) p[x] = .94f * p[x] + .06f / DA; k[q] = pick(p, DA, r.uni()); }
           for (int q = 0; q < 2; q++) drawAt(h[q], d, k[q], h[1 - q].gone, r); setDraws(s, d, k[0], k[1]); int at = st == 1 ? cats(s) : st == 3 ? 9 + (k2 = cats(s) * 16 + s.d2) : 153 + k2 * 9 + s.d3;
-          for (int q = 0; q < 2; q++) { int w = d < 2 ? wide(h[q], d + 1) : R.last[h[q].cls]; if (mine[q][at].size() < cap) mine[q][at].push_back({ h[q].gone, (uint16_t)w }); (st == 1 ? b : st == 3 ? e : a)[w]++; } continue; }
+          for (int q = 0; q < 2; q++) { int w = d < 2 ? wide(h[q], d + 1) : LASTOF(h[q]); if (mine[q][at].size() < cap) mine[q][at].push_back({ h[q].gone, (uint16_t)w }); (st == 1 ? b : st == 3 ? e : a)[w]++; } continue; }
         const Round &Q = st ? POST : PRE; int nd = 0;
         for (;;) { int q = Q.who[nd]; strategy(s, st, nd, h[q], p); if (st) for (int x = 0; x < 3; x++) p[x] = .97f * p[x] + (Q.next[nd][x] == -99 ? 0 : .01f); int c = pick(p, 3, r.uni()), nx = Q.next[nd][c]; if (nx == -1) { done = true; break; } if (nx < 0) { endRound(s, st, -nx - 2); break; } nd = nx; } } }
     std::lock_guard<std::mutex> l(mu); for (int q = 0; q < 2; q++) for (int i = 0; i < nh; i++) pool[q][i].insert(pool[q][i].end(), mine[q][i].begin(), mine[q][i].end());
@@ -48,12 +57,13 @@ static Tables makeTables(u64 GAMES, const std::vector<int> &last = {}) {
       for (int t = 0; t < T_; t++) th.emplace_back([&] { for (int w; (w = nx++) < W;) { Rng r{ w * 77ull + k * 1000003ull + d }; std::vector<double> o(W2, 0); double z = 0;
         for (auto &h : rep[d][w]) { int m = keepMask(h, d, k); Hand x = h; int at[CARDS], n = 0; u64 thrown = h.gone; for (int i = 0; i < CARDS; i++) if (m >> i & 1) thrown &= ~(1ull << h.c[i]); else at[n++] = i;
           const int bin = d < 2 && BINS > 1 ? binAfter(lowIn(thrown), d + 1) * N1 : 0; int deck[52], c = 0; for (int i = 0; i < 52; i++) if (!(h.gone >> i & 1)) deck[c++] = i;
-          auto add = [&](double y) { Hand e = x; classify(e); o[d == 2 ? R.last[e.cls] : bin + e.cls] += y; z += y; };
+          auto add = [&](double y) { Hand e = x; classify(e); o[d == 2 ? LASTOF(e) : bin + e.cls] += y; z += y; };
           if (k == 1) for (int i = 0; i < c; i++) { x.c[at[0]] = deck[i]; add(1. / c); }
           else if (k == 2) for (int i = 0; i < c; i++) for (int j = 0; j < i; j++) { x.c[at[0]] = deck[i]; x.c[at[1]] = deck[j]; add(2. / c / (c - 1)); }
-          else for (int e = 0; e < 1500; e++) { for (int i = 0; i < n; i++) { int j = i + r.below(c - i); std::swap(deck[i], deck[j]); x.c[at[i]] = deck[i]; } add(1. / 1500); } }
+          else for (int e = 0; e < SOME; e++) { for (int i = 0; i < n; i++) { int j = i + r.below(c - i); std::swap(deck[i], deck[j]); x.c[at[i]] = deck[i]; } add(1. / SOME); } }
         for (int i = 0; i < W2; i++) M[(size_t)w * W2 + i] = (float)(o[i] / z); } });
       for (auto &t : th) t.join(); th.clear(); } }
+  { const int W = NW; auto &M = R.T[2][0]; M.assign((size_t)W * N6, 0); for (int w = 0; w < W; w++) for (auto &h : rep[2][w]) M[(size_t)w * N6 + LASTOF(h)] += 1.f / rep[2][w].size(); }   // standing pat at the end
   printf("odds of each draw, %.0fs\n", clock_()); fflush(stdout);
   // how likely one starting hand is beside another, against an average deal
   { const std::vector<Hand> all = everyHand(); std::vector<std::vector<int>> by(N1); for (size_t i = 0; i < all.size(); i++) by[all[i].cls].push_back(i); auto &M = R.deal; M.assign((size_t)N1 * N1, 0); std::atomic<int> nx(0); const size_t step = std::max<size_t>(1, all.size() / 300000);

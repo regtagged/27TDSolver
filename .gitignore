@@ -8,5 +8,9 @@ data/pushfold.json
 # worth keeping - it is the answer, and it is small.
 data/badugi-*p.json
 gpu/*.exe
+# Made by gpu/split_tables.py in a few minutes.
+gpu/fold-*.bin
+gpu/abs-badeucey.bin
+gpu/abs-badacey.bin
 gpu/*.lib
 gpu/*.exp

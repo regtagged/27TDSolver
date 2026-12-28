@@ -44,7 +44,7 @@ public graph. Both are Monte Carlo CFR (Discounted CFR weights) on CUDA.
 
 ## Both games, two or three players: `limit.cu`
 
-`limit.cu` is the solver for badugi and for three-handed play. Heads-up 2-7 still uses the
+`limit.cu` is the solver for badugi, for three-handed play, and for A-5, badeucey and badacey. Heads-up 2-7 still uses the
 older solve: `limit.cu` scored 7.3 bb/100 a seat against a real-card attacker there, the older one 5.3.
 It plays 2-7 or badugi, heads-up or three-handed, from one
 tables file that holds everything about the cards: the hands, the odds of each draw and the odds
@@ -133,6 +133,90 @@ hand when a decision is priced. The average strategy cannot do that: it has neve
 practised what follows an action it does not take. `test/trainer.test.js` checks the
 trainer against the solve.
 
+## A-5 triple draw
+
+The betting and drawing are 2-7's; only which hands win differs. The ace is low and straights and flushes do not count, so a hand is its
+ranks alone: 6,175 classes, and rank 0 is the ace. The solver files tell it by that number. Everything above works with the other table:
+
+    python gpu/abstraction.py --ace-five         # writes gpu/abs-ace.bin
+    ./full --abs abs-ace.bin --load runs/ace.avg --apart --out runs/ace ...
+    node trainer/pack.js <folder> solves/ace-five gpu/abs-ace.bin
+
+`solves/ace-five` is a solve by `limit.cu`, which samples nothing and fits an 8 GB card: see below.
+
+## A-5, badeucey and badacey on an 8 GB card
+
+Badeucey and badacey have 2-7's betting and drawing with the pot split: half to the best low hand (2-7 in badeucey, A-5 in badacey), half
+to the best badugi, aces high in both halves of badeucey and low in both of badacey. Suits are part of every hand, so there are 134,459 of
+them apart from the names of the suits. `split_tables.py` makes about 48,000 classes of those.
+
+All three games are solved in two steps. A sampled solve comes first: `limit.cu` needs to know what hands people hold when it works out the
+odds of two hands sharing a card. For A-5, on Windows with a 3070 (`powershell -File gpu/build.ps1 -Name limit` builds one of them):
+
+    python gpu/abstraction.py --ace-five --fine gpu/abs-ace-small.bin --groups 512,256,48
+    gpu/td27 --abs gpu/abs-ace-small.bin --steps 400 --br-steps 500 --save ace.avg                    # 50 minutes
+    gpu/card-tables gpu/abs-ace-small.bin ace.avg ace.tab                                              # 3 minutes, 2 GB
+    gpu/limit --tables ace.tab --players 2 --merge-all --iters 600 --every 20 --finish 100 --out ace   # 1 hour 40 minutes
+    node gpu/limit-pack.mjs gpu/abs-ace.bin ace.bin solves/ace-five                                    # 2 minutes
+    node gpu/calls.mjs solves/ace-five ace-five ace.bin.calls 300     # 5 minutes; then pack again
+
+And for the split pots, badacey likewise:
+
+    python gpu/split_tables.py badeucey --fold 6144       # 5 minutes; also writes gpu/fold-badeucey.bin
+    gpu/td27 --abs gpu/abs-badeucey.bin --steps 400 --br-steps 500 --save x.avg                       # 80 minutes
+    gpu/card-tables gpu/abs-badeucey.bin x.avg x.tab gpu/fold-badeucey.bin                             # 4 minutes
+    gpu/limit --tables x.tab --players 2 --merge-all --iters 400 --every 20 --finish 100 --out x
+    node gpu/limit-pack.mjs gpu/abs-badeucey.bin x.bin solves/badeucey gpu/fold-badeucey.bin
+    node gpu/calls.mjs solves/badeucey badeucey x.bin.calls 420       # 7 minutes; then pack again
+
+What `limit.cu` still takes a shortcut on: a player's own discards are averaged over (the trainer solves the late rounds again with them);
+betting histories of the two middle rounds count as one where the pot and the last to bet are the same; after the first draw it knows only
+whether each player drew few, some or many; the last bets go by 114 groups of hands (128 for split pots); and split pots go by 6,144 kinds
+of hand throughout, which lose 3 to 4% of what tells the classes apart. A-5 keeps all its 6,175 hands to the last draw.
+
+`--leave 2400` is how many MB of the card it leaves to others. With the card full Windows moves its memory in and out, and both programs all but stop.
+
+How the three solves installed on 2026-12-26 score, in bb/100 a seat. The first two columns are the solver's own figures, inside its card
+groups; the others are real cards from `late.mjs`, `exact`, where "stored" plays the file as it is and "live" solves again as the trainer does.
+
+| Game | All as stored | Up to the second draw | Last draw on, stored | live | Last bets, stored | live |
+| --- | --- | --- | --- | --- | --- | --- |
+| A-5 | 4.19 | 0.08 | 7.28 +- .96 | 0.75 +- .12 | 6.79 +- .64 | 0.33 +- .06 |
+| Badeucey | 0.65 | 0.06 | 3.82 +- .85 | 0.65 +- .19 | 1.35 +- .26 | 0.29 +- .05 |
+| Badacey | 0.68 | 0.05 | 2.70 +- .36 | 0.41 +- .07 | 0.95 +- .12 | 0.23 +- .04 |
+
+Head to head on real cards badeucey beats the sampled solve before it by 1.9 bb/100 and badacey by 2.1 (+- 0.1). A-5 at 600 passes is
+level with 400 (0.05 +- 0.05 ahead). The rounds between, from the bets after the second draw, are scored only roughly on a 3070.
+
+## What needs the bigger computer
+
+A PC with an 8 GB card and 32 GB of memory runs the trainer, `td27.cu` in every heads-up game but badugi, and `late.mjs` for the last draw
+and the last bets (2-7 scored 0.80 +- 0.15 on a 3070 and 0.78 on the 3090). It does not fit:
+
+- `late.mjs` at stage 4, which fills 8 GB even with 10,000 hands a side.
+- `full.cu --apart`: 75 games of 0.8 GB, about 63 GB in main memory between passes.
+- `limit.cu`, for badugi and three-handed play with their lines kept apart: up to 100 GB of main memory.
+
+## Every starting hand, ranked
+
+`/hands` in the trainer (`trainer/hands.html`) lists every starting hand of 2-7 triple and single draw, A-5, badugi, badeucey and badacey, with a search. It takes the place
+of the September viewer in `public/index.html`, which knows single draw only. To make its files, on a card with 1 GB free:
+
+    powershell -File gpu/build.ps1 -Name hands
+    sh gpu/hands-all.sh              # about three hours on a 3070
+    node gpu/hands-pack.mjs          # writes solves/hands/<game>.bin, up to 6 MB each
+    node scripts/verify/hands.mjs values
+
+Equity is the share of the pot a hand wins when everybody draws to win the most and nobody bets, so it is not what a hand earns: the BTN and BB columns, from the heads-up solves,
+are. The hand is the first or the last to draw, against one who holds any hand or one of the best 75, 50, 25 or 10% (by equity against any hand); three-way there is another, who
+holds one of the best 10 to 40% and draws between the two. Everybody sees how many cards the others draw and draws by that: by their own last draw and the fewest anyone else last drew,
+three or more counting as three. Older draws are not remembered, and only at the first draw does a hand allow for its own cards missing from the others' hands.
+Two who hold any hand have to win 100% between them, and whoever draws last a little more. Two mistakes to look out for: the hand ranked was once always dealt in the same suits while
+the others kept the same one of two equal cards (0.05% too little), and draws that take turns unless they answer the average of all rounds before (0.5% off against the best 25%; STEPS=1 shows them settle).
+`scripts/verify/hands.mjs replay` plays hands to the end in separate code; TRY=2000 tries every other first draw on 2,000 hands; ONLY=03 does just those of the ten settings.
+With 80,000 deals a hand is 0.2 of a percentage point off on average, by chance, and over 0.5 off for 2 in 100 (A-5 done again with 320,000, 28 December 2026).
+Hands that differ only in suits that do not matter are listed as one; the page can list all 134,459 (16,432 in badugi).
+
 ## Late rounds as formulas
 
 The trainer can play the bets after the second draw, the last draw and the last bets without solving them on the spot.
@@ -220,10 +304,26 @@ The hands that score are drawn apart from the ones solved. `late.mjs` draws them
 How many different hands there are to solve from matters as much as how many hands. Where the bets are rarely made only a few hundred of 50,000 dealt hands fit; used again and
 again, they teach the solve the other side's very cards. So with saved spots spread() deals until 16,000 hands fit the bets before those spots (`v.book.few`; at most `v.pools` = 400
 deals or `v.patience` = 1500 ms a seat, but always six), looks up only those (50 us each), gives every copy of a hand its own cards at the last draw, and changes the suits about. Without saved
-spots, as in the other games, it deals six times over as before. Set in worker.js. Full solve, before against after, per 100 hands that get there: bets after the second draw
+spots, as in the other games, it deals until twice the hands wanted fit, within the same limits (a small solve gets less time). Set in worker.js, on this computer only. Full solve, before against after, per 100 hands that get there: bets after the second draw
 3.42 +- 1.90 against 1.93 +- 1.03 (7 hard spots), last draw 0.82 +- 0.59 against -0.02 +- 0.21, last bets 3.82 +- 1.45 against 0.25 +- 0.25, or by way of the solved last draw, as
 is usual, 1.07 +- 1.33 against -0.08 +- 0.51 (that one with 60 deals). `FEWS=16000,40000 POOLS=400,400` in keep-test.mjs: first for the hands solved, then for those that score. Saved files
 made anew that way are no better than the old ones (3.28, 0.92, 2.31 against 3.29, 1.02, 2.54): what they lose is lost in looking up the most alike hands.
+
+The other games, six deals against up to 400, the same spots, per 100 hands that get there, 27 December 2026:
+
+| | last bets | last draw |
+|---|---|---|
+| badugi | 1.60 +- 1.37 → 0.14 +- 0.31 | 0.86 +- 0.75 → -0.14 +- 0.49 |
+| badeucey | 0.22 +- 0.08 → 0.07 +- 0.08 | 0.06 → 0.07 |
+| badacey | 0.26 +- 0.13 → 0.08 +- 0.10 | 0.06 → 0.07 |
+| A-5 | 3.77 +- 1.14 → 0.06 +- 0.38 | 0.83 +- 0.84 → -0.26 +- 0.29 |
+| 2-7, three-handed | 2.62 +- 1.43 → -0.39 +- 0.28 | 0.19 → -0.47 |
+| badugi, three-handed | 2.18 +- 1.10 → 1.07 +- 1.30 | 0.46 +- 0.58 → -0.05 +- 0.34 |
+
+A game that has no saved spots is scored with an empty folder: `FROM=<empty folder> FEWS=0,0 POOLS=400,400 ... 99999999` with `live`.
+
+A-5's late spots: `node gpu/late-spots.mjs solves/ace-five ace-five solves/late-spots-ace.json 60` lists them, and the command in keep-all.sh solves them into `solves/late-ace`.
+The trainer uses them the same way, once `ready` is there. This works only where a hand is its ranks alone; badugi and the split pots would need another way to look up alike hands.
 
 Tried and not worth it: more solves of the same spot put together (`SETS`, bets after the second draw, 19 spots). One solve gives up 3.37 per 100 hands that get
 there, four together 3.21, a full solve at the time 2.18; a look-up takes 112 us in place of 41. Playing as the 24 or 48 hands most alike in place of 12 is worse.

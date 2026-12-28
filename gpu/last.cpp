@@ -49,6 +49,7 @@ static const Round POST = { 10, {0,1,1,0,1,0,0,1,0,1},
   {0,0,0,1,2,3,0,1,2,3}, {0,1,2,3,4,1,2,3,4}, {0,1,2,1,2,2,1,2,1} };
 static const int N6 = 10;
 
+static bool PLAIN = false;   // A-5: flushes and straights do not count, so a hand is its ranks alone and the ace is rank 0
 static int NC, B3, B4, B6, CH[20][6]; static u64 off[STAGES + 1];
 static std::vector<uint16_t> cid, str, bk3, bk4, bk6, byStr; static std::vector<uint8_t> keepT; static const float *avg;
 
@@ -70,7 +71,7 @@ static void classify(Hand &h) {
 }
 static int fresh(u64 &gone, u64 dead, Rng &r) { int c; do c = r.below(52); while ((gone | dead) >> c & 1); gone |= 1ull << c; return c; }
 // Which cards to keep when drawing k at draw d. The table knows ranks only: of a pair, never keep the one that leaves three or four of a single suit.
-static int keepOf(const Hand &h, int d, int k) { const int m = keepT[(d * NC + h.cls) * 6 + k]; if (k < 1 || k > 2) return m; int suit = -1; for (int i = 0; i < 5; i++) if (m >> i & 1) { if (suit >= 0 && (h.c[i] & 3) != suit) return m; suit = h.c[i] & 3; }
+static int keepOf(const Hand &h, int d, int k) { const int m = keepT[(d * NC + h.cls) * 6 + k]; if (PLAIN || k < 1 || k > 2) return m; int suit = -1; for (int i = 0; i < 5; i++) if (m >> i & 1) { if (suit >= 0 && (h.c[i] & 3) != suit) return m; suit = h.c[i] & 3; }
   for (int i = 0; i < 5; i++) if (m >> i & 1) for (int j = 0; j < 5; j++) if (!(m >> j & 1) && h.c[j] / 4 == h.c[i] / 4) return m ^ (1 << i | 1 << j); return m; }
 static void draw(Hand &h, int d, int k, u64 dead, Rng &r) { if (!k) return; int m = keepOf(h, d, k); for (int i = 0; i < 5; i++) if (!(m >> i & 1)) h.c[i] = fresh(h.gone, dead, r); classify(h); }
 static int actionsAt(int st) { return st & 1 ? 6 : 3; }
@@ -256,7 +257,7 @@ static void drawTables() {
   std::vector<std::array<int, 5>> all;
   for (c[0] = 0; c[0] < 13; c[0]++) for (c[1] = c[0]; c[1] < 13; c[1]++) for (c[2] = c[1]; c[2] < 13; c[2]++) for (c[3] = c[2]; c[3] < 13; c[3]++) for (c[4] = c[3]; c[4] < 13; c[4]++) {
     if (c[0] == c[4]) continue; int a = idx(c), x = str[cid[a]]; for (int i = 0; i < 5; i++) rk[x][i] = c[i]; all.push_back({ c[0], c[1], c[2], c[3], c[4] });
-    if (c[0] < c[1] && c[1] < c[2] && c[2] < c[3] && c[3] < c[4]) { int y = str[cid[a + 6188]]; for (int i = 0; i < 5; i++) rk[y][i] = c[i]; fl[y] = 1; } }
+    if (!PLAIN && c[0] < c[1] && c[1] < c[2] && c[2] < c[3] && c[3] < c[4]) { int y = str[cid[a + 6188]]; for (int i = 0; i < 5; i++) rk[y][i] = c[i]; fl[y] = 1; } }
   for (auto &x : rk) for (int8_t y : x) D.rank.push_back(y);
   std::vector<int> id(14 * 14 * 14 * 14 * 14, -1); std::vector<std::array<int, 5>> hold; auto key = [](const std::vector<int> &q) { int k = 0; for (int x : q) k = k * 14 + x + 1; return k; };
   D.kept.resize(NC * 32); D.suited.assign(NC * 32, 0); D.at.assign(NC * 5 + 1, 0);
@@ -288,7 +289,7 @@ static int cutOf(int m) { for (int i = 0; i < 5; i++) if (!(m >> i & 1)) return 
 // Wants drawTables(). His hand is the one he was dealt: what he draws comes from the cards I left.
 static std::vector<float> firstDraws() {
   static const double C[5][5] = { {1,0,0,0,0},{1,1,0,0,0},{1,2,1,0,0},{1,3,3,1,0},{1,4,6,4,1} }; std::vector<std::array<uint8_t, 13>> n(NC); std::vector<float> his(18 * (size_t)NC), o(18 * (size_t)NC, 0);
-  for (int h = 0; h < NC; h++) { n[h].fill(0); for (int i = 0; i < 5; i++) n[h][D.rank[h * 5 + i]]++; double w = 1; bool flat = true; for (int x : n[h]) { w *= C[4][x]; flat &= x < 2; } if (flat) w = D.suited[h * 32 + 31] > .5 ? 4 : w - 4; w /= 2598960;
+  for (int h = 0; h < NC; h++) { n[h].fill(0); for (int i = 0; i < 5; i++) n[h][D.rank[h * 5 + i]]++; double w = 1; bool flat = true; for (int x : n[h]) { w *= C[4][x]; flat &= x < 2; } if (flat && !PLAIN) w = D.suited[h * 32 + 31] > .5 ? 4 : w - 4; w /= 2598960;
     float q[8][3], p[6]; Pub s; for (int nd : { 0, 2, 3, 4 }) strategy(s, 0, nd, byStr[h], q[nd]); const float btn[3] = { q[0][2], q[0][2] * q[3][1], q[0][2] * q[3][2] }, bb[3] = { q[2][1], q[2][2], q[2][2] * q[4][1] };
     for (int l = 0; l < 3; l++) { his[l * 6 * (size_t)NC + h] = w * btn[l]; s.pre = l; strategy(s, 1, 0, byStr[h], p); for (int k = 0; k < 6; k++) his[(l * 6 + 1 + std::min(k, 4)) * (size_t)NC + h] += w * bb[l] * p[k]; } }
   std::vector<std::thread> th; for (int t = 0; t < 12; t++) th.emplace_back([&, t] { for (int a = t; a < NC; a += 12) { double z[18] = { 0 }; for (int b = 0; b < NC; b++) { double x = 2598960 / 1533939.; for (int r = 0; r < 13; r++) if (n[a][r] && n[b][r]) x *= C[4 - n[a][r]][n[b][r]] / C[4][n[b][r]]; for (int r = 0; r < 18; r++) z[r] += x * his[r * (size_t)NC + b]; } for (int r = 0; r < 18; r++) o[r * (size_t)NC + a] = (float)z[r]; } }); for (auto &t : th) t.join(); return o; }
@@ -385,7 +386,7 @@ static void buildTail(const std::vector<Move> &log, const Pub &s, int parts, Rng
 static double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 static bool loadOne(const std::string &abs, const std::string &load) {
   FILE *f = fopen(abs.c_str(), "rb"); if (!f) { fprintf(stderr, "cannot open %s\n", abs.c_str()); return false; }
-  uint32_t H[4]; auto need = [&](size_t got, size_t want) { if (got != want) { fprintf(stderr, "abs.bin is short\n"); exit(1); } }; need(fread(H, 4, 4, f), 4); NC = H[0]; B3 = H[1]; B4 = H[2]; B6 = H[3];
+  uint32_t H[4]; auto need = [&](size_t got, size_t want) { if (got != want) { fprintf(stderr, "abs.bin is short\n"); exit(1); } }; need(fread(H, 4, 4, f), 4); NC = H[0]; PLAIN = NC == 6175; B3 = H[1]; B4 = H[2]; B6 = H[3];
   auto rd = [&](std::vector<uint16_t> &v, size_t n) { v.resize(n); need(fread(v.data(), 2, n, f), n); }; rd(cid, 12376); rd(str, NC); rd(bk3, NC); rd(bk4, NC); rd(bk6, NC); keepT.resize(18 * NC); need(fread(keepT.data(), 1, 18 * NC, f), 18 * NC); fclose(f);
   for (int n = 0; n < 20; n++) for (int k = 0; k < 6; k++) CH[n][k] = k == 0 ? 1 : n == 0 ? 0 : CH[n-1][k-1] + CH[n-1][k];
   { std::vector<int> o(NC); std::iota(o.begin(), o.end(), 0); std::sort(o.begin(), o.end(), [](int a, int b) { return str[a] < str[b]; }); byStr.resize(NC); for (int i = 0; i < NC; i++) { byStr[i] = o[i]; if (i && str[o[i]] == str[o[i-1]]) { fprintf(stderr, "two hands of equal strength\n"); return false; } } for (int i = 0; i < NC; i++) str[o[i]] = i; }

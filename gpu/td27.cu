@@ -9,6 +9,9 @@
 //   after it          - the current strategy, which keeps values unbiased.
 //
 // Seat 0 is the big blind, seat 1 the button. Money is in big blinds.
+//
+// With tables from split_tables.py it plays badeucey or badacey: half the pot to the
+// best low hand and half to the best badugi, and suits are part of every hand.
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
@@ -41,8 +44,8 @@ static const Round POST = { 10, {0,1,1,0,1,0,0,1,0,1},
   {0,0,0,1,2,3,0,1,2,3}, {0,1,2,3,4,1,2,3,4}, {0,1,2,1,2,2,1,2,1} };
 
 struct Game {
-  float *reg, *avg; double *ev;
-  const uint16_t *cid, *strength, *bk3, *bk4, *bk6; const uint8_t *keep;
+  float *reg, *avg; double *ev, *ev1;
+  const uint16_t *cid, *strength, *badugi, *bk3, *bk4, *bk6; const uint8_t *keep;   // badugi: only where the pot is split; cid and keep are then by the cards held
   int NC, B3, B4, B6;
   u64 off[STAGES + 1];
   int choose[20][6];
@@ -62,18 +65,20 @@ struct Rng { u64 s;
 #ifndef _MSC_VER
 #define __popcnt64 __builtin_popcountll
 #endif
-struct Hand { uint8_t c[5]; uint16_t cls; };   // cards rank*4+suit, ascending
+struct Hand { uint8_t c[5]; uint16_t cls; uint32_t at; };   // cards rank*4+suit, ascending; at: which of the 2,598,960 hands, for split pots
 struct State { Hand h[2]; int pre, r1, d1, d2, d3, key; float c; };
 
+HD uint32_t place(const uint8_t *c) { uint32_t a = c[1], b = c[2], d = c[3], e = c[4]; return c[0] + a * (a - 1) / 2 + b * (b - 1) * (b - 2) / 6 + d * (d - 1) * (d - 2) * (d - 3) / 24 + (uint32_t)((u64)(e * (e - 1) * (e - 2)) * (u64)((e - 3) * (e - 4)) / 120); }
 HD void classify(const Game &g, Hand &h) {
   for (int i = 1; i < 5; i++) { uint8_t x = h.c[i]; int j = i; for (; j && h.c[j-1] > x; j--) h.c[j] = h.c[j-1]; h.c[j] = x; }
+  if (g.badugi) { h.at = place(h.c); h.cls = g.cid[h.at]; return; }
   int at = 0; bool fl = true;
   for (int i = 0; i < 5; i++) { at += g.choose[(h.c[i] >> 2) + i][i + 1]; fl &= (h.c[i] & 3) == (h.c[0] & 3); }
   h.cls = g.cid[at + (fl ? 6188 : 0)];
 }
 HD void drawCards(const Game &g, Hand &h, int d, int k, const uint8_t *fresh) {
   if (!k) return;
-  int m = g.keep[(d * g.NC + h.cls) * 6 + k];
+  int m = !g.badugi ? g.keep[(d * g.NC + h.cls) * 6 + k] : k == 5 ? 0 : g.keep[((size_t)h.at * 3 + d) * 4 + k - 1];
   for (int i = 0, j = 0; i < 5; i++) if (!(m >> i & 1)) h.c[i] = fresh[j++];
   classify(g, h);
 }
@@ -142,7 +147,9 @@ HD float foldValue(const Game &g, const State &s, int stage, int node, int me) {
 }
 HD float showdown(const Game &g, const State &s, int me) {
   int a = g.strength[s.h[me].cls], b = g.strength[s.h[1 - me].cls];
-  return a < b ? s.c : a > b ? -s.c : 0;
+  float x = a < b ? s.c : a > b ? -s.c : 0; if (!g.badugi) return x;
+  a = g.badugi[s.h[me].cls]; b = g.badugi[s.h[1 - me].cls];
+  return .5f * (x + (a < b ? s.c : a > b ? -s.c : 0));
 }
 HD void setDraws(State &s, int d, int bb, int btn) {
   // Anyone may draw five, but what is remembered later is "4 or more", then
@@ -208,7 +215,7 @@ HD int through(const Game &g, const State &s, int stage, int node, int seat, int
 }
 
 // One traversal. train: move regrets (and the average, if avgOn). Otherwise
-// at stage 0 it records each action's value into ev.
+// at stages 0 and 1 it records each action's value into ev and ev1.
 HD void traverse(const Game &g, int me, int target, bool train, bool avgOn, Rng rng) {
   State s; uint8_t fresh[2][15]; deal(g, s, fresh, rng);
   float w = 1;
@@ -242,6 +249,9 @@ HD void traverse(const Game &g, int me, int target, bool train, bool avgOn, Rng 
       v[a] = finish(g, t, target + 1, me, fresh, r2); ev += p[a] * v[a];
     }
     if (train) for (int a = 0; a < n; a++) if (mask >> a & 1) add(g.reg + at + a, w * (v[a] - ev));
+#ifdef __CUDA_ARCH__
+    if (!train && target == 1) { double *e = g.ev1 + ((size_t)(s.pre * 7 + node) * g.NC + s.h[me].cls) * 7; for (int a = 0; a < 6; a++) atomicAdd(e + a, (double)v[a]); atomicAdd(e + 6, 1.0); }
+#endif
     return;
   }
   // A betting round: opponent sampled, every action of mine explored. Children
@@ -347,7 +357,7 @@ static void exploit(Game g, int steps, int passes, double *gain, bool values) {
   for (int me = 0; me < 2; me++) {
     Game h = g; h.mode[me] = CUR; h.mode[1 - me] = AVG;
     for (int t = 1; t <= steps; t++) { train(h, me, passes, false); if (t < steps) discount(h, t, false); }
-    if (values) for (int i = 0; i < 2400; i++) { kTraverse<<<BLOCKS, BLOCK>>>(h, me, 0, false, false, launches++); if (i % 4 == 3) CK(cudaDeviceSynchronize()); }
+    if (values) for (int st = 0; st < (g.ev1 ? 2 : 1); st++) for (int i = 0; i < 2400; i++) { kTraverse<<<BLOCKS, BLOCK>>>(h, me, st, false, false, launches++); if (i % 4 == 3) CK(cudaDeviceSynchronize()); }
     // Two readings of what it learned; a noisy argmax can be the worse one.
     Est v = play(h, me, 400, 5077 + me); h.mode[me] = GREEDY; Est v2 = play(h, me, 400, 6077 + me); if (v2.mean > v.mean) v = v2;
     gain[me] = v.mean - (me ? base.mean : -base.mean); total += gain[me];
@@ -356,34 +366,37 @@ static void exploit(Game g, int steps, int passes, double *gain, bool values) {
   printf("NashConv %.2f bb/100 (exploitability %.2f per seat)\n", total * 100, total * 50); fflush(stdout);
 }
 
-static int selftest(Game g, const std::vector<uint16_t> &str, const std::vector<uint8_t> &avgHost);
+static int selftest(Game g, const std::vector<uint16_t> &str, int split);
 
 int main(int argc, char **argv) {
   int steps = 60, passes = 8, brSteps = 30, brPasses = 8; bool self = false; u64 seed = 1;
-  std::string abs = "gpu/abs.bin", out = "", save = "", load = "", evOut = "", pack = "";
+  std::string abs = "gpu/abs.bin", out = "", save = "", load = "", evOut = "", pack = "", worth = "";
   float mix = .5f; int caps[3] = { 5, 5, 5 }; bool noLimp = true;
   for (int i = 1; i < argc; i++) { std::string a = argv[i]; auto val = [&] { if (++i >= argc) { fprintf(stderr, "%s wants a value\n", a.c_str()); exit(2); } return argv[i]; };
     if (a == "--steps") steps = atoi(val()); else if (a == "--passes") passes = atoi(val());
     else if (a == "--br-steps") brSteps = atoi(val()); else if (a == "--br-passes") brPasses = atoi(val());
-    else if (a == "--abs") abs = val(); else if (a == "--out") out = val(); else if (a == "--ev-out") evOut = val(); else if (a == "--pack") pack = val(); else if (a == "--save") save = val(); else if (a == "--load") load = val();
+    else if (a == "--abs") abs = val(); else if (a == "--out") out = val(); else if (a == "--ev-out") evOut = val(); else if (a == "--pack") pack = val(); else if (a == "--worth") worth = val(); else if (a == "--save") save = val(); else if (a == "--load") load = val();
     else if (a == "--seed") seed = strtoull(val(), 0, 10); else if (a == "--mix") mix = (float)atof(val());
     else if (a == "--limp") noLimp = false; else if (a == "--max-draw") { if (sscanf(val(), "%d,%d,%d", caps, caps + 1, caps + 2) != 3) { fprintf(stderr, "--max-draw wants three numbers, like 4,3,2\n"); return 2; } for (int x : caps) if (x < 1 || x > 5) { fprintf(stderr, "--max-draw is 1 to 5\n"); return 2; } }
     else if (a == "--selftest") self = true; else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; } }
   launches = seed << 32;
   FILE *f = fopen(abs.c_str(), "rb"); if (!f) { fprintf(stderr, "no %s: run python gpu/abstraction.py\n", abs.c_str()); return 1; }
-  auto hd = rd<uint32_t>(f, 4); Game g{}; g.NC = hd[0]; g.B3 = hd[1]; g.B4 = hd[2]; g.B6 = hd[3];
-  auto cid = rd<uint16_t>(f, 2 * 6188), str = rd<uint16_t>(f, g.NC), b3 = rd<uint16_t>(f, g.NC), b4 = rd<uint16_t>(f, g.NC), b6 = rd<uint16_t>(f, g.NC);
-  auto keep = rd<uint8_t>(f, 3 * g.NC * 6); auto combos = rd<uint32_t>(f, g.NC); auto ranks = rd<uint8_t>(f, g.NC * 5); fclose(f);
+  auto hd = rd<uint32_t>(f, 4); int split = 0; size_t raw = 0; if (!hd[0]) { auto more = rd<uint32_t>(f, 4); hd = { hd[2], hd[3], more[0], more[1] }; raw = more[2]; split = more[3]; }   // 1 badeucey, 2 badacey
+  Game g{}; g.NC = hd[0]; g.B3 = hd[1]; g.B4 = hd[2]; g.B6 = hd[3];
+  auto cid = rd<uint16_t>(f, split ? raw : 2 * 6188), str = rd<uint16_t>(f, g.NC), bad = rd<uint16_t>(f, split ? g.NC : 0), b3 = rd<uint16_t>(f, g.NC), b4 = rd<uint16_t>(f, g.NC), b6 = rd<uint16_t>(f, g.NC);
+  auto keep = rd<uint8_t>(f, split ? raw * 12 : (size_t)3 * g.NC * 6); auto combos = rd<uint32_t>(f, g.NC); auto ranks = rd<uint8_t>(f, g.NC * 5); fclose(f);
   for (int n = 0; n < 20; n++) for (int k = 0; k < 6; k++) g.choose[n][k] = k == 0 ? 1 : n == 0 ? 0 : g.choose[n-1][k-1] + g.choose[n-1][k];
+  const char *R = g.NC == 6175 || split == 2 ? "A23456789TJQK" : "23456789TJQKA";   // A-5 has a class for each set of ranks, the ace lowest
   g.pre = PRE; g.post = POST; for (int d = 0; d < 3; d++) g.cap[d] = caps[d]; g.noLimp = noLimp; g.lines = noLimp ? 3 : 7; g.mix = mix; sizes(g);
-  if (self) { g.cid = cid.data(); g.strength = str.data(); g.bk3 = b3.data(); g.bk4 = b4.data(); g.bk6 = b6.data(); g.keep = keep.data(); return selftest(g, str, keep); }
+  if (self) { g.cid = cid.data(); g.strength = str.data(); g.badugi = split ? bad.data() : nullptr; g.bk3 = b3.data(); g.bk4 = b4.data(); g.bk6 = b6.data(); g.keep = keep.data(); return selftest(g, str, split); }
 
   u64 n = g.off[STAGES]; size_t freeB, totB; CK(cudaMemGetInfo(&freeB, &totB));
   printf("%.1fM decisions' worth of actions, %.2f GB of tables, %.2f GB of VRAM free\n", n / 1e6, n * 8 / 1e9, freeB / 1e9);
   if (n * 8 + (300u << 20) > freeB) { fprintf(stderr, "not enough free VRAM\n"); return 1; }
-  g.cid = upload(cid); g.strength = upload(str); g.bk3 = upload(b3); g.bk4 = upload(b4); g.bk6 = upload(b6); g.keep = upload(keep);
+  g.cid = upload(cid); g.strength = upload(str); if (split) g.badugi = upload(bad); g.bk3 = upload(b3); g.bk4 = upload(b4); g.bk6 = upload(b6); g.keep = upload(keep);
   CK(cudaMalloc(&g.reg, n * 4)); CK(cudaMalloc(&g.avg, n * 4)); CK(cudaMalloc(&g.ev, 8ull * g.NC * 4 * 8));
   CK(cudaMemset(g.reg, 0, n * 4)); CK(cudaMemset(g.avg, 0, n * 4)); CK(cudaMemset(g.ev, 0, 8ull * g.NC * 32));
+  const size_t n1 = 7ull * g.lines * g.NC * 7; if (!worth.empty()) { CK(cudaMalloc(&g.ev1, n1 * 8)); CK(cudaMemset(g.ev1, 0, n1 * 8)); }
 
   std::vector<float> chunk(1 << 24);
   if (!load.empty()) { FILE *q = fopen(load.c_str(), "rb"); if (!q) { fprintf(stderr, "cannot open %s\n", load.c_str()); return 1; }
@@ -416,12 +429,13 @@ int main(int argc, char **argv) {
     std::vector<double> ev(8ull * g.NC * 4); std::vector<float> a(8ull * g.NC * 3);
     CK(cudaMemcpy(ev.data(), g.ev, ev.size() * 8, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(a.data(), g.avg, a.size() * 4, cudaMemcpyDeviceToHost));
     FILE *q = fopen(path.c_str(), "w"); if (!q) { fprintf(stderr, "cannot write %s\n", path.c_str()); exit(1); }
-    fprintf(q, "node,hand,flush,combos,keep1,keep2,keep3,keep4,fold,call,raise,ev_fold,ev_call,ev_raise,samples\n");
+    fprintf(q, "node,hand,%s,combos,keep1,keep2,keep3,keep4,fold,call,raise,ev_fold,ev_call,ev_raise,samples\n", split ? "badugi" : "flush");
     for (int nd = 0; nd < 8; nd++) for (int c = 0; c < g.NC; c++) {
       const float *s = &a[((size_t)nd * g.NC + c) * 3]; double *v = &ev[((size_t)nd * g.NC + c) * 4]; double z = s[0] + (double)s[1] + s[2], m = v[3] > 0 ? v[3] : 1;
-      fprintf(q, "%d,", nd); for (int i = 4; i >= 0; i--) fputc("23456789TJQKA"[ranks[c * 5 + i]], q);
+      fprintf(q, "%d,", nd); for (int i = 4; i >= 0; i--) { int x = ranks[c * 5 + i]; if (split) { fputc(R[x >> 2], q); fputc("shdc"[x & 3], q); } else fputc(R[x], q); }
+      if (split) { Hand h{}; for (int i = 0; i < 5; i++) h.c[i] = ranks[c * 5 + i]; h.at = place(h.c); fprintf(q, ",%d,%u", bad[c], combos[c]); for (int k = 1; k < 5; k++) { fputc(',', q); for (int i = 4; i >= 0; i--) if (keep[(size_t)h.at * 12 + k - 1] >> i & 1) { fputc(R[h.c[i] >> 2], q); fputc("shdc"[h.c[i] & 3], q); } } } else {
       fprintf(q, ",%d,%u", c >= 6175, combos[c]);
-      for (int k = 1; k < 5; k++) { fputc(',', q); for (int i = 4; i >= 0; i--) if (keep[c * 6 + k] >> i & 1) fputc("23456789TJQKA"[ranks[c * 5 + i]], q); }
+      for (int k = 1; k < 5; k++) { fputc(',', q); for (int i = 4; i >= 0; i--) if (keep[c * 6 + k] >> i & 1) fputc(R[ranks[c * 5 + i]], q); } }
       for (int i = 0; i < 3; i++) fprintf(q, ",%.4f", z > 0 ? s[i] / z : 0); for (int i = 0; i < 3; i++) fprintf(q, ",%.4f", v[i] / m); fprintf(q, ",%.0f\n", v[3]); }
     fclose(q); printf("wrote %s\n", path.c_str()); fflush(stdout);
   };
@@ -430,17 +444,31 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 600; i++) { for (int me = 0; me < 2; me++) kTraverse<<<BLOCKS, BLOCK>>>(e, me, 0, false, false, launches++); if (i % 4 == 3) CK(cudaDeviceSynchronize()); }
     write(out);
   }
-  if (brSteps) { double gain[2]; t0 = now(); if (!evOut.empty()) CK(cudaMemset(g.ev, 0, 8ull * g.NC * 32)); exploit(g, brSteps, brPasses, gain, !evOut.empty()); if (!evOut.empty()) write(evOut); printf("best responses took %.0fs\n", now() - t0);  if (!pack.empty()) { packed(g.avg, pack + ".gto", false); packed(g.reg, pack + ".hero", true); } }
+  if (brSteps) { double gain[2]; t0 = now(); const bool values = !evOut.empty() || !worth.empty(); if (values) CK(cudaMemset(g.ev, 0, 8ull * g.NC * 32)); exploit(g, brSteps, brPasses, gain, values); if (!evOut.empty()) write(evOut);
+    // Sums and counts of what each choice up to the first draw is worth to the responder, for gpu/draft.mjs.
+    if (!worth.empty()) { std::vector<double> e(8ull * g.NC * 4 + n1); CK(cudaMemcpy(e.data(), g.ev, 8ull * g.NC * 32, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(&e[8ull * g.NC * 4], g.ev1, n1 * 8, cudaMemcpyDeviceToHost)); FILE *q = fopen(worth.c_str(), "wb"); if (!q || fwrite(e.data(), 8, e.size(), q) != e.size() || fclose(q)) { fprintf(stderr, "cannot write %s\n", worth.c_str()); return 1; } }
+    printf("best responses took %.0fs\n", now() - t0);  if (!pack.empty()) { packed(g.avg, pack + ".gto", false); packed(g.reg, pack + ".hero", true); } }
   return 0;
 }
 
 // Invariants, on the CPU, through the very same functions the GPU runs.
 static int fails = 0;
 #define T(c, ...) do { if (!(c)) { fails++; printf("FAIL " __VA_ARGS__); printf("\n"); } } while (0)
-static int selftest(Game g, const std::vector<uint16_t> &str, const std::vector<uint8_t> &) {
-  Game *G = &g; auto cls = [&](const char *t, const char *su) { Hand h{}; for (int i = 0; i < 5; i++) h.c[i] = (uint8_t)((strchr("23456789TJQKA", t[i]) - "23456789TJQKA") * 4 + su[i] - '0'); classify(*G, h); return (int)str[h.cls]; };
-  T(cls("75432", "01230") == 0, "7-5 is not the nuts");
-  const char *asc[][2] = { {"75432","01230"},{"76432","01230"},{"85432","01230"},{"A5432","01230"},{"22345","01230"},{"76543","01230"},{"75432","00000"},{"22233","01201"},{"22223","01230"},{"76543","11111"} };
+static int selftest(Game g, const std::vector<uint16_t> &str, int split) {
+  const bool ace = g.NC == 6175 || split == 2; const char *R = ace ? "A23456789TJQK" : "23456789TJQKA";
+  Game *G = &g; auto cls = [&](const char *t, const char *su) { Hand h{}; for (int i = 0; i < 5; i++) h.c[i] = (uint8_t)((strchr(R, t[i]) - R) * 4 + su[i] - '0'); classify(*G, h); return (int)str[h.cls]; };
+  T(cls(ace ? "5432A" : "75432", "01230") == 0, "the best hand is not the nuts");
+  const char *asc27[][2] = { {"75432","01230"},{"76432","01230"},{"85432","01230"},{"A5432","01230"},{"22345","01230"},{"76543","01230"},{"75432","00000"},{"22233","01201"},{"22223","01230"},{"76543","11111"} };
+  // In A-5 straights and flushes are as good as any other hand of their ranks, and aces are the lowest pair.
+  const char *ascA5[][2] = { {"5432A","01230"},{"6432A","00000"},{"65432","01230"},{"7432A","01230"},{"98765","01230"},{"KQJT9","11111"},{"AA234","01230"},{"22A34","01230"},{"KKQJT","01230"},{"AA223","01230"} };
+  auto asc = ace ? ascA5 : asc27; if (ace) T(cls("65432", "00000") == cls("65432", "01230"), "a flush is not its ranks");
+  if (split) {   // by the badugi, then who gets which half
+    auto hand = [&](const char *t, const char *su) { Hand h{}; for (int i = 0; i < 5; i++) h.c[i] = (uint8_t)((strchr(R, t[i]) - R) * 4 + su[i] - '0'); classify(*G, h); return h; };
+    const char *up[][2] = { {ace ? "5432A" : "75432",ace ? "00123" : "00123"}, {ace ? "K432A" : "K5432","00123"}, {ace ? "KK32A" : "KK432","01230"}, {"KKQQJ","01230"}, {"22233","01201"}, {"98765","00000"} };
+    for (int i = 1; i < 6; i++) T(g.badugi[hand(up[i-1][0], up[i-1][1]).cls] < g.badugi[hand(up[i][0], up[i][1]).cls] || i == 1, "badugi %s should beat %s", up[i-1][0], up[i][0]);
+    T(g.badugi[hand(up[0][0], up[0][1]).cls] == 0, "the best badugi is not the nuts");
+    State s{}; s.c = 6; s.h[0] = hand("75432", "00001"); s.h[1] = hand("KKQQJ", "01230"); T(showdown(g, s, 0) == 0, "a low against a badugi is not a split"); s.h[0] = hand(up[0][0], up[0][1]); T(showdown(g, s, 0) == 6, "no scoop"); s.h[1] = s.h[0]; T(showdown(g, s, 0) == 0, "no tie");
+  }
   for (int i = 1; i < 10; i++) T(cls(asc[i-1][0], asc[i-1][1]) < cls(asc[i][0], asc[i][1]), "%s should beat %s", asc[i-1][0], asc[i][0]);
   // Every table index is in range, and no two decisions share one.
   for (int st = 0; st < STAGES; st++) {

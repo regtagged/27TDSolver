@@ -30,7 +30,7 @@ section{background:var(--card);border-radius:14px;padding:18px;min-width:0}
 button.c:disabled{opacity:1}.c[aria-pressed=true]{transform:translateY(10px);border:2px dashed var(--bad);opacity:.6}
 #note{border-left:4px solid var(--accent);background:var(--raise);border-radius:10px;padding:10px 14px;margin:-8px 0 18px}
 #gone{margin-top:20px;min-height:32px}#gone button{min-height:32px;padding:0 10px;font-size:14px}#goneList{margin-top:10px;display:grid;gap:8px}#goneList>div{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center}#goneList .soft{font-size:14px;min-width:118px}.gone{display:flex;gap:4px}.c.tiny{width:34px;height:46px;font-size:16px;border-radius:6px}.c.tiny small{font-size:13px}
-#mid{margin:18px 0}#pot{font-size:22px;font-weight:700}#msg{min-height:24px;margin:0;color:var(--soft)}
+#mid{margin:18px 0}#pot{font-size:22px;font-weight:700}#pot small{display:block;font-size:15px;font-weight:400;color:var(--soft)}#msg{min-height:24px;margin:0;color:var(--soft)}
 #acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:24px}#acts button{flex:1 1 90px;max-width:180px;min-height:46px;font-weight:600}
 #stop{background:var(--badbg);border-left:4px solid var(--bad);border-radius:10px;padding:14px;margin-top:24px}#stop p{margin:0 0 12px}
 #stop div{display:flex;flex-wrap:wrap;gap:8px}
@@ -59,7 +59,7 @@ li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
 <main hidden>
 <header>
   <h1 id="title">2-7 triple draw trainer</h1>
-  <label id="games" hidden>Game <select id="game"><option value="">2-7 triple draw</option><option value="badugi">Badugi</option><option value="three-seven">2-7, three-handed</option><option value="three-badugi">Badugi, three-handed</option></select></label>
+  <label id="games" hidden>Game <select id="game"><option value="">2-7 triple draw</option><option value="ace-five">A-5 triple draw</option><option value="badugi">Badugi</option><option value="badeucey">Badeucey</option><option value="badacey">Badacey</option><option value="three-seven">2-7, three-handed</option><option value="three-badugi">Badugi, three-handed</option></select></label>
   <label>Seat <select id="seat"><option value="">Random</option><option value="1">Button</option><option value="0">Big blind</option></select></label>
   <label title="Before the first draw. VPIPs: hands the solver never folds. Close: hands it sometimes folds, or that lose at most 0.10 bb by playing.">Hands <select id="hands"><option value="">All</option><option value="vpip">VPIPs only</option><option value="close">VPIPs and close</option></select></label>
   <span style="white-space:nowrap"><label><input type="checkbox" id="stopOn" checked> Stop on a blunder of</label>
@@ -88,15 +88,15 @@ li button{min-height:26px;padding:0 8px;border-radius:6px;font-size:13px}
 <script>
 const $ = (id) => document.getElementById(id);
 // Which game this page plays. Switching loads the page again. Badugi counts the ace low.
-const GAME = (() => { try { const x = localStorage.getItem('td27-game'); return ['badugi', 'three-seven', 'three-badugi'].includes(x) ? x : ''; } catch { return ''; } })(), THREE = GAME.startsWith('three');
-const BADUGI = GAME.endsWith('badugi'), KEY = GAME || 'td27', SIZE = BADUGI ? 4 : 5;
+const GAME = (() => { try { const x = localStorage.getItem('td27-game'); return ['ace-five', 'badugi', 'badeucey', 'badacey', 'three-seven', 'three-badugi'].includes(x) ? x : ''; } catch { return ''; } })(), THREE = GAME.startsWith('three');
+const SPLIT = GAME === 'badeucey' || GAME === 'badacey', BADUGI = GAME.endsWith('badugi'), KEY = GAME || 'td27', SIZE = BADUGI ? 4 : 5;
 const SEATS = THREE ? ['Small blind', 'Big blind', 'Button'] : ['Big blind', 'Button'];
-const R = BADUGI ? 'A23456789TJQK' : '23456789TJQKA', S = '♠♥♦♣', SN = ['spades', 'hearts', 'diamonds', 'clubs'];
+const R = BADUGI || GAME === 'ace-five' || GAME === 'badacey' ? 'A23456789TJQK' : '23456789TJQKA', S = '♠♥♦♣', SN = ['spades', 'hearts', 'diamonds', 'clubs'];
 const STAGE = ['Before the first draw', 'First draw', 'After the first draw', 'Second draw', 'After the second draw', 'Third draw', 'Final betting', 'Showdown'];
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const bb = (x) => `${x < 0 ? '−' : ''}${Math.abs(x).toFixed(2)}`, signed = (x) => (x > 0 ? '+' : '') + bb(x);
 const name = (c) => R[c >> 2] + S[c & 3];
-const short = (c) => (BADUGI ? name(c) : R[c >> 2]); // suits only say something in badugi
+const short = (c) => (BADUGI || SPLIT ? name(c) : R[c >> 2]); // suits only say something where there is a badugi
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; /* private window: settings just are not kept */ } };
 let g = null, thrown = new Set(), busy = false, pending = null, reviews = [];
@@ -166,9 +166,10 @@ function drawGone(g) {
   $('goneList').replaceChildren(...(showGone ? sides : []).map(([title, draws]) => { const d = el('div'); d.append(el('span', 'soft', title), ...draws.map((e) => { const x = el('div', 'gone'); x.setAttribute('role', 'img'); x.setAttribute('aria-label', `${STAGE[e.stage]}: ${e.thrown.map((c) => `${R[c >> 2]} of ${SN[c & 3]}`).join(', ')}`); x.title = STAGE[e.stage]; x.append(...e.thrown.map((c) => { const k = cardEl(c); k.classList.add('tiny'); return k; })); return x; })); return d; }));
 }
 // A quick grade is put right once the full solve of that round, which runs in the background, is done.
+const early = new Map(); // full reviews that came before the play they are of
 function settleReview({ late, review }) {
   // A finished hand has a copy of its own in the history.
-  const all = [...new Set([...reviews, ...hands.flatMap((h) => h.reviews)])].filter((r) => r.late === late); if (!all.length) return; const old = all[0]; const was = { loss: old.loss, rough: old.rough, bad: blunder(old) };
+  const all = [...new Set([...reviews, ...hands.flatMap((h) => h.reviews)])].filter((r) => r.late === late); if (!all.length) { early.set(late, review); return; } const old = all[0]; const was = { loss: old.loss, rough: old.rough, bad: blunder(old) };
   for (const x of all) { delete x.late; if (review) { delete x.quick; Object.assign(x, review); } }
   if (review) { if (!was.rough) { stats.made -= 1; stats.lost -= was.loss; } if (!old.rough) { stats.made += 1; stats.lost += old.loss; } stats.blunders += Number(blunder(old)) - Number(was.bad); save(`${KEY}-stats`, stats); }
   if (g?.over && hands.length) save(`${KEY}-history`, hands); if (all.includes(shown)) showReview(shown); if (!busy) draw();
@@ -186,6 +187,7 @@ function act(a, force = false) {
     const next = await call('act', { a, keep, force, stop: $('stopOn').checked, line: Number($('line').value) });
     const { review } = next;
     if (review) {
+      if (early.has(review.late)) { const full = early.get(review.late); delete review.late; if (full) { delete review.quick; Object.assign(review, full); } } early.clear();
       review.at = g.log.length;
       // Only the first answer to a spot counts towards the session.
       if (!retrying) { if (!review.rough) { stats.made += 1; stats.lost += review.loss; } if (blunder(review)) stats.blunders += 1; reviews.push(review); }
@@ -227,6 +229,7 @@ function drawHand(g, reviews, pending, add) {
   if (past) $('last').replaceChildren(el('b', '', `Past hand, ${when(past.t)}`), el('span', '', past.dealt ? `You were dealt ${past.dealt.map(name).join(' ')}` : ''));
   $('pot').textContent = `Pot ${g.pot} bb`;
   if (g.over) $('pot').textContent = g.over.won > 0 ? `You win ${bb(g.over.won)} bb` : g.over.won < 0 ? `You lose ${bb(-g.over.won)} bb` : 'Split pot';
+  if (g.over?.halves) { const [low, bad] = g.over.halves.map((x) => (x > 0 ? 'you' : x < 0 ? 'the solver' : 'tied')); $('pot').append(el('small', '', `Low: ${low}. Badugi: ${bad}.`)); }
   $('opp').replaceChildren(...(g.theirs ? g.theirs.map((c) => cardEl(c)) : Array.from({ length: SIZE }, () => el('div', 'c back'))));
   $('me').replaceChildren(...g.cards.map((c, i) => cardEl(c, i, drawing)));
   if (!busy) $('msg').textContent = g.over ? (g.over.how === 'three' ? 'All three are in for four bets. That pot is not played out here: you are paid what your hand is worth in it on average.' : g.over.how === 'fold' ? (g.over.by === g.seat ? 'You folded.' : THREE && !g.theirs ? 'The others folded.' : 'The solver folded.') : 'Showdown.') : pending !== null ? '' : drawing ? 'Click the cards you want to throw away.' : g.owe ? `${bb(g.owe)} bb to call.` : 'Your turn.';
@@ -296,7 +299,7 @@ theme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
 $('theme').onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; theme(t); try { localStorage.setItem('td27-theme', t); } catch { /* not kept */ } };
 $('retry').onclick = () => { pending = null; thrown.clear(); draw(); };
 $('anyway').onclick = () => { const a = pending; pending = null; act(a, true); };
-if (GAME) { const t = `${THREE ? 'Three-handed ' : ''}${BADUGI ? THREE ? 'badugi' : 'Badugi' : '2-7'} trainer`; document.title = t; $('title').textContent = t; }
+if (GAME) { const t = GAME === 'ace-five' ? 'A-5 triple draw trainer' : SPLIT ? `${GAME === 'badacey' ? 'Badacey' : 'Badeucey'} trainer` : `${THREE ? 'Three-handed ' : ''}${BADUGI ? THREE ? 'badugi' : 'Badugi' : '2-7'} trainer`; document.title = t; $('title').textContent = t; }
 if (THREE) $('seat').replaceChildren(...[['', 'Random'], ['2', 'Button'], ['0', 'Small blind'], ['1', 'Big blind']].map(([v, t]) => { const o = el('option', '', t); o.value = v; return o; }));
 // Only the games whose files are here are offered.
 $('game').value = GAME; $('games').hidden = !GAME;

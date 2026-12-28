@@ -30,6 +30,9 @@ class Round {
 }
 
 export class Book {
+  /** It has every spot there is, so nothing else is solved to play from. */
+  get whole() { return true; }
+
   /** files: [play, worth] for each round there is, as ArrayBuffers. */
   constructor(v, files) { this.v = v; this.shapes = v.shapes ??= new Shapes(v); this.rounds = []; for (const [play, worth] of files) { const r = new Round(play, worth); this.rounds[r.stage] = r; } this.ix = new Int32Array(128); this.vx = new Float64Array(128); this.m = 0; this.left = new Int32Array(13); this.h = new Float64Array(HB); }
 

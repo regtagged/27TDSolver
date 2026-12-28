@@ -116,16 +116,16 @@ The first used 40 x 12 responder passes and the second 60 x 20. Capping draws at
 
 Deals random heads-up hands, plays the other seat from the solve, and prices each
 decision by playing the hand out against the hands the opponent would really hold.
-It runs entirely in the browser; the solve is a 192 MB download, kept after the
-first visit where the browser allows it.
+It runs entirely in the browser; the solve is a 231 MB download, fetched as it is needed and
+kept after the first visit where the browser allows it.
 
     gpu/td27 --load final.avg --br-steps 60 --br-passes 20 --pack solves/heads-up
     npm run trainer:pack       # shrinks it from 1.5 GB into solves/web
     npm run trainer            # http://localhost:5280
     npm run trainer:publish    # replaces the gh-pages branch, which GitHub Pages serves
 
-The published copy is encrypted with the passphrase in `solves/passphrase.json`, which git
-ignores. Change it there and publish again.
+`node trainer/publish.js --open` publishes it for anyone to open, which is how it is now. Without `--open` the copy is encrypted
+with the passphrase in `solves/passphrase.json`, which git ignores.
 
 `--pack` writes two tables. `.gto` is the average strategy, which the opponent plays.
 `.hero` is a player trained against it on every line, which plays out the rest of the
@@ -143,11 +143,11 @@ kilobytes a spot, which `trainer/book.js` reads from `solves/book/`. `blocks.cpp
 
 ## Scoring the late rounds as the trainer plays them
 
-`late.mjs` runs the trainer's own solver on spots from self-play, in any of the four games, and has a player who knows every card it
+`late.mjs` runs the trainer's own solver on spots from self-play, in any of the games, and has a player who knows every card it
 has held attack the result. It runs on a computer with an NVIDIA card and node: `card.cu` does there what the shaders of
 `trainer/turn.js` do in a browser, and `card.mjs` lets that file use it unchanged. A shader changed in one has to be changed in the other.
 
-    nvcc -O3 -std=c++17 -arch=sm_86 -o gpu/card gpu/card.cu
+    nvcc -O3 -std=c++17 -arch=sm_86 -o gpu/card gpu/card.cu        # Windows: powershell -File gpu/build.ps1 -Name card
     node gpu/card-check.mjs solves/web seven
     node gpu/late.mjs solves/web seven 6 60 1 js4000x60 40000x150 > a.txt
     node gpu/late.mjs sum "last bets" a.txt b.txt
@@ -163,9 +163,26 @@ its spots are lost. `live-score.cpp` is an older version for heads-up 2-7 on the
 
 At stage 4 the trainer keeps only the bets before the last draw and solves the rest again, so score those alone: `REF=24000x200e15s8192r50`
 in the environment solves the spot once for long, and gives every other setting that solve's last draw and last bets (`bets` in the output).
+On an 8 GB card that is too much: use `REF=12000x100e15s4096r50` and `SCORERS=5000,3000,1500`, the hands that learn to beat it, those they
+learn against and those they are tested on (12,000, 6,000 and 3,000 unless given).
 
-What the trainer uses, as `[while the player waits, solving ahead]` in `trainer/engine.js`: bets after the second draw 60 or 120 passes,
-last draw 90 or 150, last bets 150. Scored on 25 December 2026, bb/100 a seat given up
+In the trainer the player never waits long for a solve. A second worker (`trainer/worker.js`) does them while the player thinks, the most
+urgent first:
+
+1. small solves (`QUICK` in `trainer/engine.js`): 6,000 hands and 24 passes for the bets after the second draw, 8,000 and 40 for the last draw,
+   and the first 48 passes of the last bets. First for the round the player is in, then for what follows each of their two likeliest plays.
+2. the round the player is in, in full: 24,000 hands and 120 or 150 passes, 40,000 and 150 for the last bets.
+3. the rounds to come, in full.
+
+The hand goes on from a small solve as soon as there is one, and from the full one if that is done before the player chooses. A play made
+too soon for either is made against the stored strategy, and graded again once the full solve is there. The numbers of a spot go to the
+shaders as data, so that each is compiled once a visit: compiling took longer than a small solve.
+
+On its own the small solve of the last draw gave up 2.5 bb/100 a seat for A-5 (stored 12.6, 24,000 hands and 40 passes 2.0) and 3.3 for
+badeucey (7.9 and 2.5), over the two spots tried.
+
+The scores below are for longer solves, with 60 or 120 passes for the bets after the second draw, 90 or 150 for the last draw and 150 for the
+last bets: `waiting` and `ahead`. The trainer reaches `ahead` when a full solve is done in time. Scored on 25 December 2026, bb/100 a seat given up
 on real cards over all hands dealt (2 to 7 spots each, so rough):
 
 | | bets after the second draw: stored, waiting, ahead | last draw on: stored, waiting, ahead |
@@ -189,3 +206,16 @@ the other side is tracked by (12,000 unless given). `WHY=file` writes down each 
 `EARLY=file` makes `attack.cpp` and `shrink.cpp` play. Its own estimate of the gain is not a score: attack the result on the same deals as
 before. Two tries on 25 December 2026, the last step (0.91 +- 0.08 bb/100) and the average over the steps (0.84 +-
 0.06), were no better than the table as solved (0.78 +- 0.07), so it is not in use.
+
+## Late rounds of heads-up 2-7, saved beforehand
+
+`sh gpu/keep-all.sh` solves in full the late spots that 99% of hands come to (`solves/late-spots.json`) and writes them to `solves/late`: six hours and
+2.7 GB on a 3070. Stopped, it goes on where it was. The trainer uses them, one at a time as they come up, while a file called `ready` is in that folder;
+delete that file and reload to go back to solving as you play. Do not open the files while a run is writing them.
+
+`FROM=solves/late DEAL=1 SPARE_MB=300 node gpu/keep-test.mjs solves/web seven 6 60 1 40000x150 file` scores them on spots as they are dealt (stage 5: 24000x150,
+stage 4: 12000x120, one run at a time). `now` is the stored play in that round alone, to set beside `file` and `live`; `stored` has the rounds after it too.
+The hands that score are drawn apart from the ones solved. `late.mjs` draws them together, so many are copies, and on the last bets that hides most of the loss.
+
+Tried and not worth it: more solves of the same spot put together (`SETS`, bets after the second draw, 19 spots). One solve gives up 3.37 per 100 hands that get
+there, four together 3.21, a full solve at the time 2.18; a look-up takes 112 us in place of 41. Playing as the 24 or 48 hands most alike in place of 12 is worse.

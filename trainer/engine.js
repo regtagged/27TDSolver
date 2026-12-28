@@ -32,9 +32,9 @@ export const POST = {
   aggr: [0, 1, 2, 1, 2, 2, 1, 2, 1],
 };
 // Where each betting decision's rows start in a table, and its choices. The last is not stored.
-const ROW = [0, 1, 2, 4, 6, 8, 9, 11, 13, 15];
-const ACTS = POST.next.map((x) => [0, 1, 2].filter((a) => x[a] !== NO));
-const I4 = 144; const I5 = 1296; const I6 = 11664; const HEAD = 2 * (I4 + I5 + I6) + 12;
+export const ROW = [0, 1, 2, 4, 6, 8, 9, 11, 13, 15];
+export const ACTS = POST.next.map((x) => [0, 1, 2].filter((a) => x[a] !== NO));
+const I4 = 144; const I5 = 1296; const I6 = 11664; export const HEAD = 2 * (I4 + I5 + I6) + 12;
 
 const CHOOSE = Array.from({ length: 20 }, () => new Int32Array(6));
 for (let n = 0; n < 20; n += 1) {
@@ -107,7 +107,7 @@ export class Solve {
     if (!abs) return; // another game: badugi.js
     const u16 = (from, n) => new Uint16Array(abs.buffer.slice(abs.byteOffset + from, abs.byteOffset + from + 2 * n));
     const [NC, B3, B4, B6] = new Uint32Array(abs.buffer.slice(abs.byteOffset, abs.byteOffset + 16));
-    Object.assign(this, { NC, B3, B4, B6, size: 5 });
+    Object.assign(this, { NC, B3, B4, B6, size: 5, plain: NC === 6175 }); // plain: A-5, where a hand is its ranks alone, the ace lowest
     let at = 16;
     const take = (n) => { const t = u16(at, n); at += 2 * n; return t; };
     this.cid = take(12376);
@@ -117,10 +117,14 @@ export class Solve {
     // Tables run from the strongest hand to the weakest.
     this.rank = new Uint16Array(NC); [...this.strength.keys()].sort((a, b) => this.strength[a] - this.strength[b]).forEach((c, i) => { this.rank[c] = i; });
     const e = early.slice(); const [nc, fb] = new Uint32Array(e.buffer, 0, 2);
-    if (nc !== NC || e.length !== 8 + 2 * NC + 132 * NC * 3) throw new Error('the solve does not match abs.bin');
+    const most = 8 + 134 * NC + 264 * NC; const five = e.length === most + 2 * NC; // five: hands go by group in the last draw as well (gpu/limit-pack.mjs)
+    if (nc !== NC || (e.length !== most && !five)) throw new Error('the solve does not match abs.bin');
     this.group = new Uint16Array(e.buffer, 8, NC); this.early = e.subarray(8 + 2 * NC, 8 + 134 * NC); this.worth = new Int16Array(e.buffer, 8 + 134 * NC, 132 * NC);
-    this.wide = (NC + 1) >> 1; this.thin = (fb + 1) >> 1;
+    this.widths(NC, fb, five ? new Uint16Array(e.buffer.slice(most)) : null);
   }
+
+  /** Bytes in a row of each round's tables: hands before the last draw, groups after it, and in it if `five` has each class's. */
+  widths(n, groups, five) { this.wide = (n + 1) >> 1; this.thin = (groups + 1) >> 1; this.five = five; this.wide5 = five ? (five.reduce((a, b) => max(a, b), 0) + 2) >> 1 : this.wide; }
 
   /** xorshift, kept here so the same seed replays the same cards. */
   rnd() {
@@ -147,8 +151,8 @@ export class Solve {
 
   addGame(g, raw) {
     let f = raw; if (!(raw instanceof Folded)) { f = new Folded(raw.length); f.add(raw); f.done(); }
-    const head = f.slice(0, HEAD); const n = new Uint32Array(head.buffer, HEAD - 12, 3); const { wide, thin } = this;
-    const at = [0, 0, HEAD]; at[3] = at[2] + 16 * wide; at[4] = at[3] + 9 * 25 * wide; at[5] = at[4] + n[0] * 16 * wide; at[6] = at[5] + n[1] * 20 * wide;
+    const head = f.slice(0, HEAD); const n = new Uint32Array(head.buffer, HEAD - 12, 3); const { wide, wide5, thin } = this;
+    const at = [0, 0, HEAD]; at[3] = at[2] + 16 * wide; at[4] = at[3] + 9 * 25 * wide; at[5] = at[4] + n[0] * 16 * wide; at[6] = at[5] + n[1] * 20 * wide5;
     if (at[6] + n[2] * 16 * thin !== f.size) throw new Error('part of the solve is damaged');
     const t = { x: f.x, to: f.at, at, ix: new Uint16Array(head.buffer, 0, I4 + I5 + I6) }; this.games.set(g, t); return t;
   }
@@ -184,7 +188,7 @@ export class Solve {
     }
     const g = s.pre * 25 + s.d1; let t = this.games.get(g);
     if (!t) { if (!this.fetch) throw new Error('this part of the solve is not loaded'); t = this.addGame(g, this.fetch(g)); }
-    const h = stage === 6 ? this.group[cls] : this.rank[cls]; const row = stage === 6 ? this.thin : this.wide; const i = Solve.place(t, s, stage) & 0x7fff; const shift = (h & 1) << 2; let left = 15;
+    const h = stage === 6 ? this.group[cls] : stage === 5 && this.five ? this.five[cls] : this.rank[cls]; const row = stage === 6 ? this.thin : stage === 5 ? this.wide5 : this.wide; const i = Solve.place(t, s, stage) & 0x7fff; const shift = (h & 1) << 2; let left = 15;
     if (stage & 1) {
       const nd = node ? 1 + min(node - 1, stage === 3 ? 3 : 2) : 0; let at = t.at[stage] + (i * (stage === 3 ? 25 : 20) + nd * 5) * row + (h >> 1);
       for (let a = 0; a < 5; a += 1) { const q = t.x[t.to[at >> 6] * 64 + (at & 63)] >> shift & 15; p[a] = q / 15; left -= q; at += row; }
@@ -234,8 +238,8 @@ export class Solve {
     return m;
   }
 
-  /** Whether the three or more cards kept are all of one suit. */
-  oneSuit(h, m, o = 0) { let n = 0; let suit = -1; for (let i = 0; i < 5; i += 1) if (m >> i & 1) { const s = h[o + i] & 3; if (n && s !== suit) return false; suit = s; n += 1; } return n > 2; }
+  /** Whether the three or more cards kept are all of one suit, where that matters. */
+  oneSuit(h, m, o = 0) { if (this.plain) return false; let n = 0; let suit = -1; for (let i = 0; i < 5; i += 1) if (m >> i & 1) { const s = h[o + i] & 3; if (n && s !== suit) return false; suit = s; n += 1; } return n > 2; }
 
   /** Whether holding on to `a` or `b` of a hand comes to the same thing. */
   alike(h, a, b) { const ranks = (m) => [...h].filter((c, i) => m >> i & 1).map((c) => c >> 2).join(); return ranks(a) === ranks(b) && this.oneSuit(h, a) === this.oneSuit(h, b); }
@@ -292,9 +296,11 @@ export class Solve {
       }
       node = 0;
     }
-    const a = this.strength[me ? c1 : c0]; const b = this.strength[me ? c0 : c1];
-    return a < b ? s.c : a > b ? -s.c : 0;
+    return this.wins(me ? c1 : c0, me ? c0 : c1) * s.c;
   }
+
+  /** Who has the better of two hands, by class: 1 the first, -1 the second, 0 neither. In between where the pot is split (split.js). */
+  wins(a, b) { const x = this.strength[a]; const y = this.strength[b]; return x < y ? 1 : x > y ? -1 : 0; }
 }
 
 export const start = () => ({ stage: 0, node: 0, pre: 0, r1: 0, d1: 0, d2: 0, d3: 0, r2: 0, c: 0, bb: 0 });
@@ -317,6 +323,10 @@ const LAST = 4000; const LAST_PASSES = 20; const LAST_NOISE = 0.03; const CARD_N
 // Fewer hands do not just make those bets noisier: each side then learns the other's few hands.
 // Passes come in twos: while the player waits, and when solving ahead of them (worker.js). gpu/late.mjs has what each gives up.
 const LAST_GPU = 24000; const LAST_GPU_PASSES = [90, 150]; const TURN = 24000; const TURN_PASSES = [60, 120]; const TURN_NOISE = 0.02; const BUDGET = [9000, 40000];
+// When a solve is worth playing from while it goes on, by round. From stored play that gives up 12 bb/100, 45 passes of the last draw got to 1.9 and 150 to 0.7.
+const EARLY = { 6: 48 };
+// Before the last draw is over a full solve takes long to set up as well, so a small one of its own comes first: hands, passes.
+const QUICK = { 4: [6000, 24], 5: [8000, 40] };
 const RIVER = 4000; const RIVER_CROWD = 8000;
 // And on a graphics card.
 const RIVER_GPU = 40000; const RIVER_GPU_PASSES = [150, 150]; const RIVER_GPU_CROWD = 16000; const RIVER_GPU_NOISE = 0.02;
@@ -360,7 +370,7 @@ export class Deal {
     this.hands[me] = mine; this.hands[1 - me] = deal();
     this.goneLo = solve.lo; this.goneHi = solve.hi; // cards really gone
     this.cls = [0, 1].map((p) => solve.classify(this.hands[p], 0));
-    this.dealt = [this.lo, this.hi]; this.past = []; this.path = []; this.river = null; this.last = null; this.turn = null; this.deep = false; this.gpu = null; this.tried = false; this.tried4 = false; this.tried6 = false; this.decks = 1; // to sample more opponents later
+    this.dealt = [this.lo, this.hi]; this.past = []; this.path = []; this.river = null; this.last = null; this.turn = null; this.deep = false; this.gpu = null; this.tried = false; this.tried4 = false; this.tried6 = false; this.hasty = 0; this.decks = 1; // to sample more opponents later
     this.crowd();
     // What the player could hold as far as the opponent knows, playing the solve.
     const n = CROWD_MINE; const z = solve.size; this.range = { h: new Uint8Array(n * z), cl: new Uint16Array(n), lo: new Int32Array(n), hi: new Int32Array(n), wt: new Float64Array(n).fill(1 / n) };
@@ -374,32 +384,58 @@ export class Deal {
   }
 
   /** The hand as plain data, so that another worker can carry on with it: all but the solve and the graphics card. */
-  pack() { const { v, gpu, quit, clear, ...x } = this; return x; }
+  pack() { const { v, gpu, quit, clear, tell, hold, have, ...x } = this; return x; }
   static unpack(solve, x) { return Object.assign(Object.create(Deal.prototype), x, { v: solve, gpu: null }); }
 
-  /** The formulas for this spot, when playing from the book. */
-  get noted() { const { stage } = this.s; return this.quick && stage > 3 && stage < 7 ? this.v.book.at(this.s) : null; }
+  /** What the book has for this spot. One that is not of every spot gives way to a full solve made during the hand. */
+  get noted() { const { stage } = this.s; return this.quick && stage > 3 && stage < 7 && (this.v.book.whole || !this.solved) ? this.v.book.at(this.s) : null; }
 
   /** Playing from the book: nothing is solved while the player waits. */
   get quick() { return !!this.v.book && !this.exact; }
 
+  /** Whether the last bets are solved in full by another worker though the book has them. */
+  get behind() { return !!this.aside && !!this.v.book && !this.v.book.whole; }
+
   /** Notes whether the solve was trimmed here, with nothing better to go by. */
   astray() { if (!this.far && !this.study && this.v.missing(this.s) && !this.noted) this.far = true; return this.far; }
 
+  /** Whether the round the hand is in was solved during it. */
+  get solved() { const { stage } = this.s; return !!(stage === 4 ? this.turn : stage === 5 ? this.last : this.river); }
+
   /** Keeps the hand as it is when a round starts that is worth solving in full while the player thinks. */
   note() {
-    const { s } = this; this.mark = null; if (!this.noted || s.stage > 5 || this.left || this.far) return; const { me, lo, hi, goneLo, goneHi, dealt, reach } = this;
+    const { s } = this; this.mark = null; if (this.v.book?.crowd && this.noted) this.thin(this.v.book.crowd); if (!this.noted && !(this.deep && s.stage > 3) || s.stage > 5 || this.left || this.far) return; const { me, lo, hi, goneLo, goneHi, dealt, reach } = this;
     this.mark = { me, lo, hi, goneLo, goneHi, dealt, reach, s: { ...s }, hands: this.hands.map((h) => h.slice()), cls: [...this.cls], path: this.path.slice() };
+  }
+
+  /** Leaves a fair sample of `n` hands on each side: looking a hand up among saved ones takes some 20 us, and every choice looks them all up. */
+  thin(n) {
+    const pick = (wt, have) => { const o = new Uint32Array(n); const u = Math.random(); let i = 0; let at = wt[0]; for (let j = 0; j < n; j += 1) { while (i < have - 1 && at < (j + u) / n) { i += 1; at += wt[i]; } o[j] = i; } return o; }; const z = this.v.size; const cut = (h, by) => { const o = new Uint8Array(n * z); by.forEach((i, j) => o.set(h.subarray(i * z, i * z + z), j * z)); return o; };
+    if (this.n > n) { const by = pick(this.wt, this.n); Object.assign(this, { h: cut(this.h, by), cl: Uint16Array.from(by, (i) => this.cl[i]), plo: Int32Array.from(by, (i) => this.plo[i]), phi: Int32Array.from(by, (i) => this.phi[i]), wt: new Float64Array(n).fill(1 / n), n }); }
+    const r = this.range; if (r && r.wt.length > n) { const by = pick(r.wt, r.wt.length); this.range = { h: cut(r.h, by), cl: Uint16Array.from(by, (i) => r.cl[i]), lo: Int32Array.from(by, (i) => r.lo[i]), hi: Int32Array.from(by, (i) => r.hi[i]), wt: new Float64Array(n).fill(1 / n) }; }
   }
 
   /** The hand again from such a mark, to be solved in full: another worker can hold it. */
   static study(solve, mark, gpu) {
-    const none = { over: null, river: null, last: null, turn: null, left: false, far: false, deep: true, tried: false, tried4: false, tried6: false, decks: 1 };
+    const none = { over: null, river: null, last: null, turn: null, left: false, far: false, deep: true, tried: false, tried4: false, tried6: false, hasty: 0, decks: 1 };
     return Object.assign(Object.create(Deal.prototype), none, mark, { v: solve, gpu, s: { ...mark.s }, log: [], past: [], exact: true, study: true, done: 0, n: 200, wt: new Float64Array(0) });
   }
 
   /** Solves it. True if that worked. */
   async work(pool) { const { stage } = this.s; if (stage === 4) { if (this.gpu) await this.lastBets(); return !!this.turn; } await this.lastDraw(pool); return !!this.last; }
+
+  /** Whether the round the hand is in is played from a solve that was cut short: how many passes it had, or 0. */
+  get early() { const { stage } = this.s; return (stage === 4 ? this.turn : stage === 5 ? this.last : this.river)?.early || 0; }
+
+  /** What such a solve found, for the hand it came from. */
+  get found() { return this.handed(this); }
+  handed({ turn = null, last = null }) { return { turn: turn && { ...turn, came: 1, wt: turn.wt.map((w) => w.map(() => 1 / w.length)) }, last }; }
+
+  /** Goes on from a full solve of the round the hand is in, made while the player thought. */
+  adopt(x) {
+    const { s, reach, left, mark } = this; const steps = this.path.slice(mark.path.length); this.s = { ...mark.s }; this.done = 0; Object.assign(this, x);
+    this.catchUp(steps); Object.assign(this, { s, reach, left, tried4: true, tried: this.tried || !!x.last });
+  }
 
   /** Goes on to where the hand is now. steps: what has been done since the mark. */
   catchUp(steps) {
@@ -477,9 +513,9 @@ export class Deal {
    */
   spread(seat, want) {
     const got = []; let mass = 0; let held = 0; const all = new Float64Array(6).fill(1);
-    for (let k = 0; k < 6 && held < want * 2; k += 1) {
-      const t = Object.create(Deal.prototype); t.v = this.v; t.lo = 0; t.hi = 0; t.crowd(50000);
-      for (const e of this.path) if (e.seat === seat && t.n) t.see({ s: e.s, a: e.a, often: e.often ?? all, usual: e.usual ?? 0 });
+    for (let k = 0; k < (this.v.pools ?? 6) && held < want * 2; k += 1) {
+      const t = Object.create(Deal.prototype); t.v = this.v; t.lo = 0; t.hi = 0; t.crowd(50000); let many = true;
+      for (const e of this.path) if (e.seat === seat && t.n) { if (many && e.s.stage > 3 && this.v.book?.few) { many = false; const z = t.mass; t.thin(this.v.book.few); t.mass = z; } t.see({ s: e.s, a: e.a, often: e.often ?? all, usual: e.usual ?? 0 }); }
       if (!t.n) continue;
       let q = 0; for (let i = 0; i < t.n; i += 1) q += t.wt[i] ** 2; held += 1 / q; mass += t.mass; got.push(t);
     }
@@ -490,11 +526,11 @@ export class Deal {
     return o;
   }
 
-  /** What is about to start and could be solved: 4 for the bets before the last draw, 5 for that draw, 6 for the bets after it, or 0. Only where `deep` asks for it, and 4 and 6 only with a graphics card: without one settle() does the last bets. */
-  get due() { const { stage, node } = this.s; if (!this.deep || this.over || node || this.wants !== null || this.noted) return 0; return stage === 4 && this.gpu && !this.tried4 ? 4 : stage === 5 && !this.tried ? 5 : stage === 6 && this.gpu && !this.tried6 && this.last6 ? 6 : 0; }
+  /** What is about to start and could be solved (not if `hasty` says to play that round as stored): 4 for the bets before the last draw, 5 for that draw, 6 for the bets after it, or 0. Only where `deep` asks for it, and 4 and 6 only with a graphics card: without one settle() does the last bets, unless `aside` says that someone else can. */
+  get due() { const { stage, node } = this.s; if (!this.deep || this.over || node || this.wants !== null || this.noted && !(stage === 6 && this.behind) || this.hasty === stage) return 0; return stage === 4 && this.gpu && !this.tried4 ? 4 : stage === 5 && !this.tried ? 5 : stage === 6 && (this.gpu || this.aside) && !this.tried6 && this.last6 ? 6 : 0; }
 
   /** Whether the last bets are about to start and can be solved. */
-  get last6() { return !(this.river || this.s.stage !== 6 || this.noted || this.s.node || this.over || this.left || this.far || this.path.at(-1)?.s.stage !== 5); }
+  get last6() { return !(this.river || this.s.stage !== 6 || this.noted && !this.behind || this.s.node || this.over || this.left || this.far || this.path.at(-1)?.s.stage !== 5); }
 
   /** Both sides' hands to solve from, the two real ones after them. pick(q) gives seat q's as spread() does. */
   field(live, pick) {
@@ -503,10 +539,13 @@ export class Deal {
     return a.map((x, q) => { const [lo, hi] = cards[q === me ? 0 : 1]; const h = new Uint8Array(n * v.size); h.set(x.h); h.set(this.hands[q], live * v.size); return { n, live, h, cl: Uint16Array.from([...x.cl, this.cls[q]]), lo: Int32Array.from([...x.lo, lo]), hi: Int32Array.from([...x.hi, hi]) }; });
   }
 
+  // hold(): waits while something more urgent is on the card. have: the small solve of this round was made already.
   /** Solves on the graphics card, once `clear` says there is room, and hands the result to take() before letting go of it. */
-  async onCard(from, passes, take) {
-    const { gpu } = this; const ahead = this.quit ? 1 : 0; const { Turn } = await import('./turn.js'); gpu.pushErrorScope('validation'); gpu.pushErrorScope('out-of-memory'); let t = null; let out = null; let fail = null;
-    try { const x = from(); await this.clear; t = new Turn(gpu, x); if (ahead && t.some) t.some = 8192; if (await t.solve(passes[ahead], 2, BUDGET[ahead], this.quit, passes[0]) >= 16 && this.quit?.() !== true) out = await take(t); } catch (e) { fail = e; }
+  async onCard(from, passes, take, { quit = this.quit, alone = false, hold = null } = {}) {
+    const { gpu } = this; const ahead = this.quit && !this.tell ? 1 : 0; const { Turn } = await import('./turn.js'); gpu.pushErrorScope('validation'); gpu.pushErrorScope('out-of-memory'); let t = null; let out = null; let fail = null;
+    // tell: somebody is waiting for this one, and is given the play so far as soon as it is worth having.
+    const { stage } = this.s; const first = !alone && this.tell && [EARLY[stage], async (n) => { const y = await take(t, n).catch(() => null); if (y) this.tell(y); }]; const long = this.tell ? 1 : ahead;
+    try { const x = from(); await this.clear; t = new Turn(gpu, x); if (ahead && t.some) t.some = 8192; const n = await t.solve(passes[long], 2, BUDGET[long], quit, alone ? passes[long] : EARLY[stage], first, hold); if (n >= 16 && quit?.() !== true) out = await take(t, n >= passes[0] ? 0 : n); } catch (e) { fail = e; }
     t?.free(); const bad = [await gpu.popErrorScope(), await gpu.popErrorScope()].find(Boolean); if (fail || bad) throw fail ?? new Error(bad.message); return out;
   }
 
@@ -514,24 +553,31 @@ export class Deal {
   async lastBets() {
     this.tried4 = true; const { v, me, s } = this; this.astray();
     if (this.left || this.far || this.n < 200 || this.path.at(-1)?.s.stage !== 3) return;
-    const hands = this.field(TURN, (q) => this.spread(q, TURN)); if (!hands) return;
-    this.turn = await this.onCard(() => turnFrom(v, s, hands, TURN), TURN_PASSES, async (t) => { const p = [await t.bets(0), await t.bets(1)]; const vals = await t.worth(me, TURN); return vals.every(Number.isFinite) ? { hands, p, vals, row: t.sh.row, came: 1, wt: [0, 1].map(() => new Float64Array(TURN).fill(1 / TURN)) } : null; });
+    const solve = async (live, passes, early, o) => {
+      const hands = this.field(live, (q) => this.spread(q, live)); if (!hands) return null;
+      return this.onCard(() => turnFrom(v, s, hands, live), passes, async (t) => { const p = [await t.bets(0), await t.bets(1)]; const vals = await t.worth(me, live); return vals.every(Number.isFinite) ? { live, early, hands, p, vals, row: t.sh.row, came: 1, wt: [0, 1].map(() => new Float64Array(live).fill(1 / live)) } : null; }, { alone: true, ...o });
+    };
+    const { quit } = this;
+    if (!this.have && (quit || this.tell)) { this.turn = await solve(QUICK[4][0], [QUICK[4][1], QUICK[4][1]], QUICK[4][1]); if (quit?.()) return; if (this.turn) this.tell?.(this.turn); }
+    // With that there, the long one makes way for others, and is dropped as soon as somebody waits for an answer.
+    await this.hold?.(); if (quit?.()) return;
+    this.turn = await solve(TURN, TURN_PASSES, 0, { hold: this.hold, quit: quit && (() => !!quit()) }).catch((e) => { if (this.turn) return null; throw e; }) ?? this.turn;
   }
 
   /** How often hand i of seat q takes action a here in those solved bets. */
   bet(q, i, a) { const { p, row } = this.turn; return p[q][(i * 5 + row[this.s.node]) * 3 + a]; }
 
   /** The same over all seat q could hold. */
-  oftenBets(q) { const o = new Float64Array(6); const w = this.turn.wt[q]; for (let i = 0; i < TURN; i += 1) if (w[i] > 0) for (let a = 0; a < 3; a += 1) o[a] += w[i] * this.bet(q, i, a); return o; }
+  oftenBets(q) { const { live } = this.turn; const o = new Float64Array(6); const w = this.turn.wt[q]; for (let i = 0; i < live; i += 1) if (w[i] > 0) for (let a = 0; a < 3; a += 1) o[a] += w[i] * this.bet(q, i, a); return o; }
 
   /** Notes one action in them, and what it says of the hands that take it. */
-  took4(q, a) { const w = this.turn.wt[q]; let z = 0; for (let i = 0; i < TURN; i += 1) { w[i] *= this.bet(q, i, a); z += w[i]; } if (z > 0) for (let i = 0; i < TURN; i += 1) w[i] /= z; if (q !== this.me) this.crowdOf(this.turn.hands[q], w, TURN); }
+  took4(q, a) { const { live } = this.turn; const w = this.turn.wt[q]; let z = 0; for (let i = 0; i < live; i += 1) { w[i] *= this.bet(q, i, a); z += w[i]; } if (z > 0) for (let i = 0; i < live; i += 1) w[i] /= z; if (q !== this.me) this.crowdOf(this.turn.hands[q], w, live); }
 
   /** `want` hands seat q could hold after those bets, as spread() gives them. Null if too few kinds are left. */
   held(q, want) {
-    const w = this.turn.wt[q]; const t = this.turn.hands[q]; if (!(1 / w.reduce((x, y) => x + y * y, 0) >= 400)) return null;
+    const { live } = this.turn; const w = this.turn.wt[q]; const t = this.turn.hands[q]; if (!(1 / w.reduce((x, y) => x + y * y, 0) >= 400)) return null;
     const z = this.v.size; const o = { h: new Uint8Array(want * z), cl: new Uint16Array(want), lo: new Int32Array(want), hi: new Int32Array(want) }; let j = 0; let at = 0; const u = Math.random();
-    for (let i = 0; i < TURN; i += 1) { at += w[i]; for (; j < want && ((j + u) / want < at || i === TURN - 1); j += 1) { o.h.set(t.h.subarray(i * z, i * z + z), j * z); o.cl[j] = t.cl[i]; o.lo[j] = t.lo[i]; o.hi[j] = t.hi[i]; } } return o;
+    for (let i = 0; i < live; i += 1) { at += w[i]; for (; j < want && ((j + u) / want < at || i === live - 1); j += 1) { o.h.set(t.h.subarray(i * z, i * z + z), j * z); o.cl[j] = t.cl[i]; o.lo[j] = t.lo[i]; o.hi[j] = t.hi[i]; } } return o;
   }
 
   /** Makes the crowd those of hands t, weighted by w, who share no card with the player. */
@@ -543,7 +589,7 @@ export class Deal {
 
   /** What each choice in the solved bets is worth to the player, for each time the two hands meet here. */
   betWorth(a) {
-    const { hands, wt, vals } = this.turn; const op = 1 - this.me; const o = hands[op]; const w = wt[op]; let met = 1; const mass = (lo, hi) => { let z = 0; for (let i = 0; i < TURN; i += 1) if (o.lo[i] & lo || o.hi[i] & hi) z += w[i]; return z; };
+    const { hands, wt, vals, live } = this.turn; const op = 1 - this.me; const o = hands[op]; const w = wt[op]; let met = 1; const mass = (lo, hi) => { let z = 0; for (let i = 0; i < live; i += 1) if (o.lo[i] & lo || o.hi[i] & hi) z += w[i]; return z; };
     for (let x = this.lo; x; x &= x - 1) met *= Math.max(0, 1 - mass(x & -x, 0)); for (let x = this.hi; x; x &= x - 1) met *= Math.max(0, 1 - mass(0, x & -x));
     return met > 0 ? vals[this.s.node * 4 + a] / met / this.turn.came : 0;
   }
@@ -558,9 +604,14 @@ export class Deal {
     if (this.left || this.far || this.n < 200 || this.path.at(-1)?.s.stage !== 4) return;
     const pick = (want) => (q) => (this.turn && this.held(q, want)) || this.spread(q, want); const real = v.seed;
     if (this.gpu) {
-      const hands = this.field(LAST_GPU, pick(LAST_GPU)); if (!hands) return;
-      const got = await this.onCard(() => turnFrom(v, s, hands, LAST_GPU), LAST_GPU_PASSES, async (t) => ({ n: LAST_GPU + 1, live: LAST_GPU, sets: t.sets, draws: [bigBlinds(await t.draws(0)), byDraw(await t.draws(1), LAST_GPU + 1)], play: await t.plays(op), f: t.f, opp: hands[op], put: null })).catch(() => null);
-      if (got && got.play[0].every(Number.isFinite)) { this.last = got; return; }
+      const solve = async (live, passes, early, o) => {
+        const hands = this.field(live, pick(live)); if (!hands) return null;
+        const got = await this.onCard(() => turnFrom(v, s, hands, live), passes, async (t) => ({ early, n: live + 1, live, sets: t.sets, draws: [bigBlinds(await t.draws(0)), byDraw(await t.draws(1), live + 1)], play: await t.plays(op), f: t.f, opp: hands[op], put: null }), { alone: true, ...o }).catch(() => null);
+        return got && got.play[0].every(Number.isFinite) ? got : null;
+      };
+      const { quit } = this; const [few, short] = QUICK[5];
+      if (!this.have && (quit || this.tell)) { this.last = await solve(few, [short, short], short) ?? this.last; if (quit?.() === true) return; if (this.last) this.tell?.(this.last); }
+      await this.hold?.(); if (quit?.()) return; this.last = await solve(LAST_GPU, LAST_GPU_PASSES, 0, { hold: this.hold, quit: quit && (() => !!quit()) }) ?? this.last; if (this.last) return;
     }
     const hands = this.field(LAST, pick(LAST)); if (!hands) return; const n = LAST + 1;
     const keepOf = (cl, k, h) => v.keepFor(5, cl, k, h, 0); const sets = hands.map((h) => [0, 1, 2].map((k) => catches(v, h, k, keepOf))); v.seed = real; const f = fair(sets);
@@ -620,19 +671,32 @@ export class Deal {
    * the player's cards: the hands it learns against are what it could know of.
    */
   settle() {
-    if (!this.last6) return; const x = this.sit(RIVER, RIVER_CROWD); if (!x) return;
-    const sides = x.sides.map((h) => ({ n: h.cl.length, live: RIVER, str: Uint16Array.from(h.cl, (c) => this.v.strength[c]), lo: h.lo, hi: h.hi, wt: new Float64Array(h.cl.length).fill(1 / RIVER) }));
+    if (!this.last6 || this.hasty === 6) return; const x = this.sit(RIVER, RIVER_CROWD); if (!x) return;
+    const sides = x.sides.map((h) => ({ n: h.cl.length, live: RIVER, str: Uint16Array.from(h.cl, (c) => this.v.strength[c]), ...(this.v.badugi ? { str2: Uint16Array.from(h.cl, (c) => this.v.badugi[c]) } : {}), lo: h.lo, hi: h.hi, wt: new Float64Array(h.cl.length).fill(1 / RIVER) }));
     this.settled(x, RIVER, solveRiver({ tree: POST, c: this.s.c, sides }), false);
   }
 
   /** The same on the graphics card, from more hands. If that fails settle() still can. */
   async lastRound() {
     this.tried6 = true; this.astray(); if (!this.last6) return; const x = this.sit(RIVER_GPU, RIVER_GPU_CROWD); if (!x) return;
-    const p = await this.onCard(() => riverFrom(this.v, this.s, x.sides, RIVER_GPU), RIVER_GPU_PASSES, async (t) => [await t.lastPlay(0), await t.lastPlay(1)]).catch(() => null);
-    if (p?.every((y) => y.every(Number.isFinite))) this.settled(x, RIVER_GPU, p, true); else Object.assign(this, x.before);
+    const { tell } = this; if (tell) this.tell = (y) => { if (y.p.every((z) => z.every(Number.isFinite))) { this.settled(x, RIVER_GPU, y.p, true, y.early); tell(); } };
+    const p = await this.onCard(() => riverFrom(this.v, this.s, x.sides, RIVER_GPU), RIVER_GPU_PASSES, async (t, early) => ({ early, p: [await t.lastPlay(0), await t.lastPlay(1)] })).catch(() => null);
+    if (p?.p.every((y) => y.every(Number.isFinite))) this.settled(x, RIVER_GPU, p.p, true, p.early); else if (!this.river) Object.assign(this, x.before);
   }
 
-  settled({ sides, before }, live, p, card) { this.river = { p, live, card, n: sides.map((h) => h.cl.length), at: sides.map((h) => h.cl.length - 1), wt: sides.map(() => new Float64Array(live).fill(1 / live)), before, acts: [] }; }
+  /** The hand as it is now, to solve the last bets of while play goes on. */
+  fork() { return Object.assign(Object.create(Deal.prototype), this, { s: { ...this.s }, path: this.path.slice(), past: this.past.slice(), h: this.h.slice(), cl: this.cl.slice(), plo: this.plo.slice(), phi: this.phi.slice(), wt: this.wt.slice(), hasty: 0 }); }
+
+  /** Such a fork, solved, brought to where hand d is after `steps`, itself left as it was. */
+  after(d, steps) {
+    const { river } = this; const t = Object.assign(Object.create(Deal.prototype), this, { s: { ...this.s }, wt: this.wt.slice(), river: { ...river, wt: river.wt.map((w) => w.slice()), acts: [] }, left: d.left, reach: d.reach, clear: null });
+    for (const { seat, a } of steps) { t.took(seat, t.s.node, a); t.s.node = POST.next[t.s.node][a]; } return t;
+  }
+
+  /** Goes on from the last bets as solved by that fork. */
+  resume(fork) { const { h, cl, plo, phi, wt, n, river, past, path } = fork.after(this, this.path.slice(fork.path.length)); if (n) Object.assign(this, { h, cl, plo, phi, wt, n, river, past, path }); }
+
+  settled({ sides, before }, live, p, card, early = 0) { this.river = { early, p, live, card, n: sides.map((h) => h.cl.length), at: sides.map((h) => h.cl.length - 1), wt: sides.map(() => new Float64Array(live).fill(1 / live)), before, acts: [] }; }
 
   /** Both sides' hands to solve the last bets from: `live` that are learned against, then the crowd, thinned to `n` of equal weight, on the opponent's side, then the two real ones. */
   sit(live, n) {
@@ -685,7 +749,7 @@ export class Deal {
    * hand i of the crowd. Calls end(chance, what the player wins, who folded or -1).
    */
   ends(i, first, end) {
-    const { v, me, river } = this; const { p, n, at } = river; const st = v.strength[this.cls[me]]; const o = v.strength[this.cl[i]]; const sign = Math.sign(o - st);
+    const { v, me, river } = this; const { p, n, at } = river; const sign = v.wins(this.cls[me], this.cl[i]);
     const walk = (node, r, forced) => {
       const q = POST.who[node]; const j = q === me ? at[me] : river.live + i;
       for (let a = 0; a < 3; a += 1) {
@@ -780,7 +844,7 @@ export class Deal {
       const step = { s: { ...this.s }, often, usual }; this.choose(step, this.cls[op], this.goneLo & ~this.lo, this.goneHi & ~this.hi);
       const solved = this.last && stage === 5 && !(op && node > DRAWS);
       if (solved) { const all = this.oftenDraws(op); v.p.fill(0); let z = 0; for (let k = 0; k < DRAWS; k += 1) { v.p[k] = all[k] < RARE ? 0 : this.draws(op, this.last.live, k); z += v.p[k]; } for (let k = 0; k < DRAWS; k += 1) v.p[k] = z > 0 ? v.p[k] / z : Number(k === all.indexOf(max(...all))); }
-      if (four) { let z = 0; for (let k = 0; k < 6; k += 1) { v.p[k] = k > 2 || often[k] < RARE ? 0 : this.bet(op, TURN, k); z += v.p[k]; } for (let k = 0; k < 6; k += 1) v.p[k] = z > 0 ? v.p[k] / z : Number(k === usual); }
+      if (four) { let z = 0; for (let k = 0; k < 6; k += 1) { v.p[k] = k > 2 || often[k] < RARE ? 0 : this.bet(op, this.turn.live, k); z += v.p[k]; } for (let k = 0; k < 6; k += 1) v.p[k] = z > 0 ? v.p[k] / z : Number(k === usual); }
       step.a = v.pick(n); const { a } = step; this.reach *= solved ? this.oftenDraws(op)[a] : often[a];
       if (!this.river) { if (!four) this.see(step); this.past.push(step); }
       this.apply(a, stage & 1 ? v.keepFor(stage, this.cls[op], a, this.hands[op], 0) : 0);
@@ -820,8 +884,8 @@ export class Deal {
     Solve.endRound(s, s.stage, -nx - 2);
     s.stage += 1; s.node = 0; this.note();
     if (s.stage === 7) {
-      const [m, o] = [this.me, 1 - this.me].map((q) => v.strength[this.cls[q]]);
-      this.over = { how: 'showdown', won: m < o ? s.c : m > o ? -s.c : 0 };
+      const [m, o] = [this.cls[this.me], this.cls[1 - this.me]];
+      this.over = { how: 'showdown', won: v.wins(m, o) * s.c + 0, ...(v.badugi ? { halves: v.halves(m, o) } : {}) };
     }
   }
 
@@ -837,7 +901,7 @@ export class Deal {
   /** What the player may do now, with how often the solve does it. */
   options() {
     const { v } = this; const { stage, node } = this.s; const cls = this.cls[this.me];
-    this.settle(); if (this.river) this.plan(this.me, node); else if (this.turn && stage === 4) for (let k = 0; k < 6; k += 1) v.p[k] = k > 2 ? 0 : this.bet(this.me, TURN, k); else if (this.last && stage === 5) for (let k = 0; k < 6; k += 1) v.p[k] = this.draws(this.me, this.last.live, k); else v.chances(this.s, stage, node, cls, this.lo, this.hi);
+    this.settle(); if (this.river) this.plan(this.me, node); else if (this.turn && stage === 4) for (let k = 0; k < 6; k += 1) v.p[k] = k > 2 ? 0 : this.bet(this.me, this.turn.live, k); else if (this.last && stage === 5) for (let k = 0; k < 6; k += 1) v.p[k] = this.draws(this.me, this.last.live, k); else v.chances(this.s, stage, node, cls, this.lo, this.hi);
     const f = [...v.p];
     const m = v.legal(stage, node); const { owe, level } = this.facing(); const out = [];
     for (let a = 0; a < actionsAt(stage); a += 1) {
@@ -868,7 +932,7 @@ export class Deal {
 
   /** grade() where the bets before the last draw, or that draw, were solved during the hand, or are in the book. */
   gradeSolved(opts, chosen, same, line, tested) {
-    const book = this.noted; const four = this.s.stage === 4; const noise = book ? this.noteWorth(opts) : { by: four ? TURN_NOISE : this.last.live > LAST ? CARD_NOISE : LAST_NOISE, n: four ? TURN : this.last.live }; const se = noise.by * this.s.c; const even = max(min(CLOSE, line), 2 * se); let top = -1; let mix = 0;
+    const book = this.noted; const four = this.s.stage === 4; const noise = book ? this.noteWorth(opts) : { by: (four ? TURN_NOISE : this.last.live > LAST ? CARD_NOISE : LAST_NOISE) * (this.early ? 2 : 1), n: four ? this.turn.live : this.last.live }; const se = noise.by * this.s.c; const even = max(min(CLOSE, line), 2 * se); let top = -1; let mix = 0;
     if (!book) for (const o of opts) o.ev = four ? this.betWorth(o.a) : this.worthOf(o.a, o.keep);
     opts.forEach((o, j) => { if (tested(o) && (top < 0 || o.ev > opts[top].ev)) top = j; }); if (top < 0) top = chosen;
     opts.forEach((o, j) => { const level = j === top || opts[top].ev - o.ev <= (o.freq >= 0.5 ? 1.5 : 1) * even; o.close = level && tested(o); o.unsure = level && !tested(o); if (o.close) mix += o.freq ?? 0; });
@@ -1006,7 +1070,7 @@ export function turnFrom(v, s, hands, live, rich = live) {
 
 /** The same for the last bets alone. hands need no cards of their own here, only { cl, lo, hi }. */
 export function riverFrom(v, s, hands, live) {
-  const none = (x) => ({ ...x, n: 0, off: new Uint32Array(x.hands + 1), own: [], cl: [], lo: [], hi: [], str: [], slice: [], doff: new Uint32Array(x.hands + 1), ds: [], dp: [] });
+  const none = (x) => ({ ...x, n: 0, off: new Uint32Array(x.hands + 1), own: [], cl: [], lo: [], hi: [], str: [], slice: [], ...(x.cut2 ? { str2: [], slice2: [], mix: [] } : {}), doff: new Uint32Array(x.hands + 1), ds: [], dp: [] });
   const sides = hands.map((h) => { const n = h.cl.length; const at = catches(v, { n, live, h: h.h ?? new Uint8Array(n * v.size), cl: h.cl, lo: h.lo, hi: h.hi }, 0); return { n, lo: h.lo, hi: h.hi, sets: [at, none(at), none(at)] }; });
   let groups = 0; const some = []; for (let c = 0; c < v.group.length; c += 1) { groups = max(groups, v.group[c] + 1); some[v.group[c]] = c; }
   const stored = [0, 1].map((q) => { const o = new Float32Array(9 * 5 * groups * 3); let r = 0; POST.who.forEach((w, nd) => { if (w !== q) return; for (let g = 0; g < groups; g += 1) { if (some[g] === undefined) continue; v.probs(s, 6, nd, some[g]); for (let a = 0; a < 3; a += 1) o[(r * groups + g) * 3 + a] = v.p[a]; } r += 1; }); return o; });

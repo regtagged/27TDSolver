@@ -7,12 +7,11 @@ import { spawn } from 'node:child_process';
 const KINDS = ['top', 'flat', 'topFold', 'foldSum', 'drawP', 'reach', 'tab', 'prefix', 'warm', 'value', 'mean', 'hand', 'draw', 'up', 'stored', 'exact', 'valueX'];
 globalThis.GPUBufferUsage ??= { MAP_READ: 1, COPY_SRC: 4, COPY_DST: 8, UNIFORM: 64, STORAGE: 128 }; globalThis.GPUMapMode ??= { READ: 1 };
 
-/** The numbers a shader has written into its first lines, as card.cu's Con. */
-function constants(code, groups) {
+/** The numbers of the spot and those a shader has written into its first lines, as card.cu's Con. */
+function constants(code, groups, about) {
   const list = (name) => { const m = new RegExp(`const ${name}=array<[^(]*\\(([^;]*)\\);`).exec(code); if (!m) throw new Error(`no ${name}`); return m[1].replace(/array<u32,10>\(/g, '').replace(/\)/g, '').split(',').map((x) => Number(x.replace(/u$/, ''))); };
-  const num = (name) => Number(new RegExp(`const ${name}=([\\d.]+)u?;`).exec(code)[1]); const LN = num('LN');
-  const o = new ArrayBuffer((3 + 2 + 2 + 20 + 18 + 30 + 30 + 17 * 3) * 4); const i = new Int32Array(o); const f = new Float32Array(o); let at = 0; const ints = (x) => { i.set(x, at); at += x.length; }; const floats = (x, n = x.length) => { f.set(x, at); at += n; };
-  ints([LN, groups]); floats([num('TC')]); ints(list('N')); ints(list('GC')); ints(list('BASE')); floats(list('FC')); floats(list('LC'), 9); ints(list('WHO')); ints(list('ROW')); ints(list('ORD')); ints(list('NEXT')); ints(list('ENODE')); ints(list('ELINE')); floats(list('EPAY')); return new Uint8Array(o);
+  const o = new ArrayBuffer((4 + 2 + 2 + 20 + 18 + 30 + 30 + 17 * 3) * 4); const i = new Int32Array(o); const f = new Float32Array(o); let at = 0; const ints = (x) => { i.set(x, at); at += x.length; }; const floats = (x, n = x.length) => { f.set(x, at); at += n; };
+  ints([about.LN, about.SP, groups]); floats([about.TC]); ints(about.N); ints(about.GC); ints(about.BASE); floats(about.FC); floats(about.LC, 9); ints(list('WHO')); ints(list('ROW')); ints(list('ORD')); ints(list('NEXT')); ints(list('ENODE')); ints(list('ELINE')); floats(list('EPAY')); return new Uint8Array(o);
 }
 
 export async function card(program, which = 0) {
@@ -27,9 +26,9 @@ export async function card(program, which = 0) {
   const encoder = () => ({ beginComputePass: () => ({ setPipeline(p) { run = p; }, setBindGroup(_, g) { this.g = g; }, end() {}, dispatchWorkgroups(x, y = 1, z = 1) { const key = run.key; if (now !== key) { send(Buffer.concat([word(5, 0), key.bytes])); now = key; } const [u, ...rest] = this.g; const h = new Uint32Array(16); h.set([x, y, z, rest.length, ...rest.map((b) => b.id)]); send(Buffer.concat([word(6, run.kind), Buffer.from(u.data), Buffer.from(h.buffer)])); } }), copyBufferToBuffer(a, _, b, __, n) { send(word(8, a.id, b.id, BigInt(n))); }, finish: () => null });
   const keys = new Map();
   return {
-    limits: {}, lost: new Promise(() => {}), createBuffer: buffer, createShaderModule: ({ code }) => ({ code }), createBindGroup: ({ entries }) => entries.map((e) => e.resource.buffer), createCommandEncoder: encoder, pushErrorScope() {}, async popErrorScope() { return null; },
-    createComputePipeline({ label, compute }) { const kind = KINDS.indexOf(label); if (kind < 0) throw new Error(`card.cu has no ${label}`); const { code } = compute.module; const groups = kind === 14 ? Number(/\+r\)\*(\d+)u/.exec(code)[1]) : 0; const head = code.slice(0, code.indexOf('fn T0')) + groups; let key = keys.get(head); if (!key) { if (keys.size > 8) keys.clear(); key = { bytes: constants(code, groups) }; keys.set(head, key); } return { kind, key, getBindGroupLayout: () => null }; },
-    queue: { writeBuffer(b, at, x) { const y = bytes(x); if (b.data) { b.data.set(y); return; } send(word(2, b.id, BigInt(y.length))); send(Buffer.from(y)); }, submit() {}, async onSubmittedWorkDone() { send(word(7, 0)); await ask(4); } },
+    limits: {}, lost: new Promise(() => {}), createBuffer: buffer, card: true, createShaderModule: (x) => x, createBindGroup: ({ entries }) => entries.map((e) => e.resource.buffer), createCommandEncoder: encoder, pushErrorScope() {}, async popErrorScope() { return null; },
+    createComputePipeline({ label, compute }) { const kind = KINDS.indexOf(label); if (kind < 0) throw new Error(`card.cu has no ${label}`); const { code, about } = compute.module; const groups = kind === 14 ? Number(/\+r\)\*(\d+)u/.exec(code)[1]) : 0; const head = `${JSON.stringify(about)}${code.slice(0, code.indexOf('fn T0'))}${groups}`; let key = keys.get(head); if (!key) { if (keys.size > 8) keys.clear(); key = { bytes: constants(code, groups, about) }; keys.set(head, key); } return { kind, key, getBindGroupLayout: () => null }; },
+    queue: { writeBuffer(b, at, x) { const y = bytes(x); if (b.data) { b.data.set(y.subarray(0, 48)); return; } send(word(2, b.id, BigInt(y.length))); send(Buffer.from(y)); }, submit() {}, async onSubmittedWorkDone() { send(word(7, 0)); await ask(4); } },
     close() { child.stdin.end(); },
   };
 }

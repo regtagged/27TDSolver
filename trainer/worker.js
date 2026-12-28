@@ -1,14 +1,17 @@
 /** Runs the trainer's engine beside the page: loads the solve, deals, grades. */
-import { Folded, Solve, Deal, drills } from './engine.js';
+import { Folded, Solve, Deal, POST, drills } from './engine.js';
 import { Badugi } from './badugi.js';
 import { Book } from './book.js';
+import { Split } from './split.js';
 import { Deal3, Three } from './three.js';
-import { device } from './turn.js';
+import { device, prepare } from './turn.js';
 import { fits, keyFrom, unseal } from './lock.js';
 
-const { min } = Math;
-// Any game but heads-up 2-7: badugi, three-seven or three-badugi.
+const { max, min } = Math;
+// Any game but heads-up 2-7: ace-five, badugi, badeucey, badacey, three-seven or three-badugi.
 const GAME = self.location?.search.slice(1) ?? ''; const THREE = GAME.startsWith('three'); const DATA = GAME ? `data/${GAME}` : 'data';
+// Badeucey and badacey.
+const SPLIT = GAME === 'badeucey' || GAME === 'badacey';
 // A second one of these solves in full what the first plays from the book, while the player thinks.
 const DEEP = self.name === 'deep';
 // A phone closes a page that takes much memory. The solves on the graphics card want over half a gigabyte, so there the bets after the second
@@ -40,9 +43,12 @@ async function open({ saved, pass }) {
 
 let m = null;
 let store = null;
+const zipped = () => !!m.parts; // packed as 2-7 is: a file for each first draw, zipped
+// The trainer on this computer reads its files where they are. Only a site keeps a copy in the browser.
+const HOME = /^(localhost|127\.0\.0\.1)$/.test(self.location?.hostname ?? '');
 /** Downloads one part, or takes it from last time, and unlocks and unzips it. */
 async function part(i, tell) {
-  const { file, size, raw } = m.parts[i]; const url = `data/${file}`;
+  const { file, size, raw } = m.parts[i]; const url = `${DATA}/${file}`;
   let zipped = await store?.match(url).then((r) => r?.blob());
   if (zipped?.size !== size) {
     const reader = (await get(url)).body.getReader(); const bits = []; let got = 0;
@@ -73,15 +79,20 @@ async function whole(name, tell) {
 
 async function load() {
   m = await manifest(); if (THREE) return new Three[GAME.slice(6)](await (await get(`${DATA}/tree.json`, { cache: 'no-cache' })).json(), await whole('early.bin', (got, size) => postMessage({ got, size })));
-  if (GAME) return new Badugi(await whole('early.bin', (got, size) => postMessage({ got, size })));
+  if (!zipped()) return new (SPLIT ? Split : Badugi)(await whole('early.bin', (got, size) => postMessage({ got, size })));
   // Kept between visits where the browser allows it, so nothing downloads twice.
-  store = self.caches ? await caches.open(`td27-${m.id}`).catch(() => null) : null;
-  if (store) for (const k of await caches.keys()) if (k.startsWith('td27-') && k !== `td27-${m.id}`) caches.delete(k);
+  const kept = GAME || 'td27'; store = self.caches && !HOME ? await caches.open(`${kept}-${m.id}`).catch(() => null) : null;
+  if (HOME && self.caches) { for (const k of await caches.keys().catch(() => [])) if (k.startsWith(`${kept}-`)) caches.delete(k); }
+  if (store) for (const k of await caches.keys()) if (k.startsWith(`${kept}-`) && k !== `${kept}-${m.id}`) caches.delete(k);
   const all = await part(0, (got, size) => postMessage({ got, size }));
+  if (SPLIT) return new Split(all.slice(0, all.size));
   const solve = new Solve(all.slice(0, m.abs), all.slice(m.abs, all.size));
   // The late rounds as formulas that know the discards. The second worker needs only how the bets before the last draw go.
-  const book = await get('data/book/book.json', { cache: 'no-cache' }).then((r) => r.json()).catch(() => null); // there or not: without it those rounds are solved as they come
+  const book = GAME ? null : await get('data/book/book.json', { cache: 'no-cache' }).then((r) => r.json()).catch(() => null); // there or not: without it those rounds are solved as they come
   if (book) solve.book = new Book(solve, await Promise.all(book.rounds.filter((x) => !DEEP || x.stage === 4).map(async (x) => { const [play, worth] = await Promise.all([x.play, ...(DEEP ? [] : [x.worth])].map((name) => whole(`book/${name}`, () => {}))); return [play.buffer, worth?.buffer]; })));
+  // Or as spots solved in full beforehand (gpu/keep.mjs), of which each is fetched when a hand comes to it. That is waited for: it takes a few ms from this computer. The others are solved as they come.
+  const late = GAME || book || !HOME ? null : await get('data/late/index.json', { cache: 'no-cache' }).then((r) => r.json()).catch(() => null);
+  if (late) { const has = new Set(late); const { Kept } = await import('./kept.js'); solve.book = new Kept(solve, (id) => { if (!has.has(id)) return null; const x = new XMLHttpRequest(); x.open('GET', new URL(`data/late/${id}.bin`, import.meta.url), false); x.responseType = 'arraybuffer'; try { x.send(); } catch { return null; } return x.status === 200 ? new Uint8Array(x.response) : null; }); solve.book.few = 8000; }
   return solve;
 }
 
@@ -89,7 +100,7 @@ async function load() {
 const HELD = PHONE ? 2 : GAME ? 4 : 6;
 /** Sees that all of `games` are in memory, dropping only others to make room. */
 async function bring(solve, games) {
-  await Promise.all(games.map(async (g) => { if (solve.games.has(g)) return; const tell = (got, size) => postMessage({ got, size, piece: true }); solve.addGame(g, await (GAME ? whole(`g${String(g).padStart(THREE ? 3 : 2, '0')}.bin`, tell) : part(1 + g, tell))); }));
+  await Promise.all(games.map(async (g) => { if (solve.games.has(g)) return; const tell = (got, size) => postMessage({ got, size, piece: true }); solve.addGame(g, await (!zipped() ? whole(`g${String(g).padStart(THREE ? 3 : 2, '0')}.bin`, tell) : part(1 + g, tell))); }));
   for (const g of games) { const t = solve.games.get(g); solve.games.delete(g); solve.games.set(g, t); }
   for (const g of solve.games.keys()) { if (solve.games.size <= HELD) break; if (!games.includes(g)) solve.games.delete(g); }
 }
@@ -128,8 +139,12 @@ async function onTheSpot(stage) {
   try { await d.lastDraw(pool); } catch { d.last = null; for (const w of crew ?? []) w.terminate(); crew = null; }
 }
 
-/** The solver plays until it is the player's turn, loading the game they are in when it starts. */
-async function advance(solve) { d.gpu = await graphics(); for (d.advance(); d.wants !== null || d.due; d.advance()) if (d.due) await onTheSpot(d.due); else await bring(solve, [d.wants]); }
+/**
+ * The solver plays until it is the player's turn, loading the game they are in when it starts. The player does not wait for the bets
+ * after the second draw or the last draw to be solved: where that was not done ahead of them the hand goes on as the solve has them stored,
+ * the second worker solves the round in full, and start() takes that over or judges the player's choice by it.
+ */
+async function advance(solve) { d.gpu = await graphics(); d.aside = !!second(); for (d.advance(); d.wants !== null || d.due; d.advance()) if (d.due) { if (!second()) await onTheSpot(d.due); else { if (d.due === 6) river = { fork: hand().fork(), of: hand(), ready: false }; d.hasty = d.due; } } else await bring(solve, [d.wants]); }
 
 // The second worker, and which round of which hand it is on or has done.
 let deep; let sent = 0; const asks = new Map(); let rounds = 0; let study = null;
@@ -137,15 +152,36 @@ function second() {
   if (deep !== undefined || DEEP || PHONE || !self.Worker) return deep ?? null;
   deep = new Worker(new URL(`./worker.js${self.location.search}`, import.meta.url), { type: 'module', name: 'deep' });
   const lost = () => { for (const no of asks.values()) no(null); asks.clear(); deep = null; study = null; };
-  deep.onmessage = ({ data }) => { if (data.n === undefined) return; const ok = asks.get(data.n); asks.delete(data.n); ok?.(data.error ? null : data.value); }; deep.onerror = lost; if (key) tell('key', { key }); return deep;
+  deep.onmessage = ({ data }) => { if (data.first) { first(data); return; } if (data.n === undefined) return; const ok = asks.get(data.n); asks.delete(data.n); ok?.(data.error ? null : data.value); }; deep.onerror = lost; if (key) tell('key', { key }); return deep;
 }
 function tell(name, body) { if (!deep) return Promise.resolve(null); return new Promise((ok) => { sent += 1; asks.set(sent, ok); deep.postMessage({ n: sent, name, body }); }); }
-/** Has the round the player is in solved in full, if it is one worth it and that has not begun. */
-function start() {
-  if (!d.mark || d.over || study?.mark === d.mark || THREE || !second()) return; rounds += 1; const mine = { id: rounds, mark: d.mark, ready: false }; study = mine; tell('study', { id: mine.id, mark: d.mark }).then((ok) => { mine.ready = !!ok; mine.over = true; });
+let acting = false;
+// The last bets, played as stored until the second worker has solved them. river: the hand they began in, and that hand's fork being solved.
+let river = null; const hand = () => d.now ?? d;
+/** Starts on that once the player has the cards in front of them. */
+function last() {
+  const mine = river; if (!mine || mine.work || mine.of !== hand()) return; const { fork } = mine;
+  rounds += 1; mine.id = rounds; mine.work = tell('bets', { id: mine.id, hand: fork.pack() }).then((x) => { if (x) Object.assign(fork, x); mine.ready = !!fork.river; if (!acting) resume(); }).catch(() => {}).then(() => { mine.over = true; });
 }
+/** Goes on from it, once it is there. */
+function resume() { if (!river || !(river.ready || river.first) || river.of !== hand() || d.over || d.solved && !d.early || d.s.stage !== 6) return; hand().resume(river.fork); river.first = false; if (river.ready) river = null; }
+/** The second worker has play worth going on from, though it is not done yet. */
+function first({ first: id, found, fork, hand: x }) { if (x) { const g = guess.find((y) => y.id === id) ?? (claimed?.id === id ? claimed : null); if (g) { g.first = x; g.came?.(); g.next(); } } else if (study?.id === id) { study.found = found; begin(); } else if (river?.id === id) { Object.assign(river.fork, fork); river.first = true; if (!acting) resume(); } }
+function begin() { if (!study?.found || acting || d.mark !== study.mark || d.over || d.solved) return; d.adopt(study.found); study.found = null; ready?.then((solve) => { if (!acting && !guess.length) ahead(solve); }); }
+/** Has the round the player is in solved in full, if it was not and is one worth it. So is one that was solved ahead, but cut short. */
+function start(solve) {
+  if (!d.mark || d.over || d.solved && !d.early || !second()) return; if (study?.mark === d.mark) { begin(); if (study.ready && !study.lent && !solve.book?.whole) study.lent = lend(solve, study); return; } rounds += 1; const mine = { id: rounds, mark: d.mark, ready: false }; study = mine;
+  mine.work = tell('study', { id: mine.id, mark: d.mark, have: !!d.solved }).then((ok) => { mine.ready = !!ok; mine.over = true; if (solve.book?.whole || study !== mine || d.mark !== mine.mark || d.over || acting) return; if (ok) mine.lent = lend(solve, mine); else if (!guess.length) ahead(solve); });
+}
+/** Goes on from that, now that it is there before the player has chosen. */
+async function lend(solve, mine) { const x = await tell('lend', { id: mine.id }); if (acting && !mine.wait) { mine.lent = null; return; } if (x && d.mark === mine.mark && !d.over) { d.adopt(x); if (!acting && !guess.length) ahead(solve); } }
+/** What comes of p, or undefined if that takes longer than ms: the second worker may be in the middle of something else. */
+const soon = (p, ms) => Promise.race([Promise.resolve(p).catch(() => undefined), new Promise((ok) => { setTimeout(ok, ms); })]);
 /** The full solve's review of a play, or null. steps: what was done in the round before it. */
 const judge = (mine, body) => tell('judge', { id: mine.id, ...body });
+
+/** Whether a play in this round is to be judged by a full solve that is still to come or was not lent. */
+const brief = () => (!d.solved || !!d.early) && (d.s.stage === 6 ? !!river && river.of === hand() && !river.over : !!study && study.mark === d.mark && !(study.over && !study.ready));
 
 const view = () => ({
   seat: d.me,
@@ -165,19 +201,29 @@ const view = () => ({
 // the round that follows; then the same for the next likeliest choice. If they do one of those, the hand goes on as it left it, solved
 // for longer than there is time for while they wait. If not,
 // it stops and lets go of the card before anything else is solved.
-let guess = []; let guesses = 0; let warm = null;
+const PATIENCE = 600; // ms the player waits for that at most
+let guess = []; let claimed = null; let guesses = 0; let warm = null; // claimed: the one the player has gone on with, which may still be on its way
 function ahead(solve) {
-  guess = []; if (!card || solve.book || !second()) return; if (!warm) { warm = { ready: false }; tell('warm', {}).then((ok) => { warm.ready = !!ok; }); }
-  if (!warm.ready || d.over || d.s.stage < 3 || d.s.stage > 5) return; const { stage } = d.s; const mine = []; guess = mine; const hand = d.pack();
+  guess = []; if (!card || solve.book?.whole || !second()) return; if (!warm) { warm = { ready: false }; tell('warm', {}).then((ok) => { warm.ready = !!ok; }); }
+  // Where the round the player is in has not been solved at all, that comes first.
+  if (!warm.ready || d.over || d.s.stage < 3 || d.s.stage > 5 || d.mark && !d.solved) return; const { stage } = d.s; const mine = []; guess = mine; const hand = d.pack();
   const likely = d.options().filter((o) => (stage & 1 ? o.freq > 0 : o.a)).sort((x, y) => y.freq - x.freq); if (stage & 1 && likely.length === 1) likely.push(...d.options().filter((o) => o.a === (likely[0].a === 1 ? 2 : 1)));
-  const next = () => { const o = likely[mine.length]; if (!o || mine.length > 1 || guess !== mine) return; guesses += 1; const x = { a: o.a, keep: stage & 1 ? o.keep : null, id: guesses, done: false }; mine.push(x); x.work = tell('ahead', { id: guesses, game: GAME, hand, a: o.a, keep: o.keep }).then((y) => { x.done = true; next(); return y; }); }; next();
+  // The second one starts as soon as there is something for the first, if it is a play they may well make.
+  const next = (i) => { const o = likely[i]; if (guess !== mine || mine.length !== i || !o || i > 1) return; guesses += 1; const x = { a: o.a, keep: stage & 1 ? o.keep : null, id: guesses, done: false, next: () => { if (likely[i + 1]?.freq >= 0.1) next(i + 1); } }; mine.push(x); x.work = tell('ahead', { id: guesses, game: GAME, hand, a: o.a, keep: o.keep }).then((y) => { x.done = true; next(i + 1); return y; }); }; next(0);
 }
-/** The hand carried on with a, if that was a guess and led to something solved. Otherwise null, and the hand waits for the card to be free before it solves. */
+/** The hand carried on with a, if that was a guess and led to something solved in time. Otherwise null. */
 async function claim(solve, a, keep) {
-  const all = guess; guess = []; const g = all.find((x) => x.a === a && (x.keep === null || x.keep === keep)); if (all.some((x) => x !== g && !x.done)) { guesses += 1; const free = tell('drop', { id: guesses }); if (!g && d) d.clear = free; } if (!g) return null;
-  if (!g.done) { postMessage({ busy: min(6, d.s.stage + 1) }); tell('hurry', { id: g.id }); } const x = await g.work; return x && (THREE ? Deal3 : Deal).unpack(solve, x);
+  const all = guess; guess = []; const g = all.find((x) => x.a === a && (x.keep === null || x.keep === keep)); claimed = g ?? null; const now = all.at(-1); if (now && now !== g && !now.done) { guesses += 1; const free = tell('drop', { id: guesses }); if (!g && d) d.clear = free; } if (!g) return null;
+  // What it has so far will do, if that is worth playing from.
+  // Nearly every late spot saved: the one to come has its full solve on disk, so there is nothing to wait for.
+  const saved = !!solve.book && !solve.book.whole;
+  if (!g.done && !g.first && !saved) { postMessage({ busy: min(6, d.s.stage + 1) }); tell('hurry', { id: g.id }); await Promise.race([g.work, new Promise((ok) => { g.came = ok; setTimeout(ok, PATIENCE); })]); }
+  if (g.first && !(g.done && await g.work)) { guesses += 1; const free = tell('drop', { id: guesses }); const on = (THREE ? Deal3 : Deal).unpack(solve, g.first); (on.now ?? on).clear = free; return on; }
+  if (!g.done) { guesses += 1; d.clear = tell('drop', { id: guesses }); return null; } const x = await g.work; return x && (THREE ? Deal3 : Deal).unpack(solve, x);
 }
 
+/** The full review of a play, once it is there. */
+function send(id, full) { full.catch(() => null).then((review) => postMessage({ late: id, review })); }
 // The review of a play already made, while the solve's next piece is still to come. If that
 // download fails, acting again picks up from there instead of playing twice.
 let owed = null; let late = 0;
@@ -189,51 +235,76 @@ const api = {
     // A button that folds first leaves the big blind nothing to do, so deal again.
     const next = (at) => { do d = THREE ? new Deal3(solve, at ?? (Math.random() * 3) | 0).advance() : new Deal(solve, at === 0 || at === 1 ? at : Math.random() < 0.5 ? 0 : 1).advance(); while (d.over); };
     next(seat); for (const { me } = d; !drills(d, hands);) next(me);
-    d.deep = true; await graphics(); start(); ahead(solve);
+    d.deep = true; await graphics(); start(solve); ahead(solve); last();
     return view();
   },
   // With `stop` set, a blunder is priced but not played: the page asks what to do.
   async act({ a, keep, stop, line, force }, solve) {
+    acting = true; const at = study; if (at?.lent) { at.wait = true; await soon(at.lent, 150); at.wait = false; } resume();
+    try { return await this.go({ a, keep, stop, line, force }, solve); } finally { acting = false; }
+  },
+  async go({ a, keep, stop, line, force }, solve) {
     let review = owed?.review ?? null;
     if (!owed && !force) {
-      const { pot, owe, paid } = d.facing(); await bring(solve, d.needs(a, keep));
+      let full = null; const { pot, owe, paid } = d.facing(); await bring(solve, d.needs(a, keep));
       // `paid` is what I have put in so far, so EVs can be shown from here on, with a fold worth 0.
-      review = { paid: paid ?? (pot - (owe || 0)) / 2, stage: d.s.stage, cards: [...d.hands[d.me]], ...d.grade(a, keep, line) };
+      review = { paid: paid ?? (pot - (owe || 0)) / 2, stage: d.s.stage, cards: [...d.hands[d.me]], ...(brief() ? { ...d.grade(a, keep, line, 20000), quick: true } : d.grade(a, keep, line)) };
       if (review.quick && study && study.mark === d.mark && !(study.over && !study.ready)) {
-        const mine = study; const body = { a, keep, line, steps: d.path.slice(d.mark.path.length).map((e) => ({ seat: e.seat, a: e.a })) }; const { paid: p, stage, cards } = review; const full = judge(mine, body).then((x) => x && { paid: p, stage, cards, ...x });
-        if (mine.ready) review = await full ?? review; else { late += 1; const id = late; review.late = id; full.then((x) => postMessage({ late: id, review: x })); }
+        const mine = study; const body = { a, keep, line, steps: d.path.slice(d.mark.path.length).map((e) => ({ seat: e.seat, a: e.a })) }; const { paid: p, stage, cards } = review; full = judge(mine, body).then((x) => x && { paid: p, stage, cards, ...x });
+        const done = mine.ready ? await soon(full, 250) : undefined; if (done) review = done; else { late += 1; const id = late; review.late = id; send(id, full); }
       }
-      if (stop && !review.rough && (review.clear ?? review.loss) >= line) return { review, held: true, ...view() };
+      if (river && river.of === hand() && d.s.stage === 6 && (!d.solved || d.early) && !river.over) {
+        const mine = river; const at = hand(); const { left, reach } = at; const steps = at.path.slice(mine.fork.path.length).map((e) => ({ seat: e.seat, a: e.a })); const { paid: p, stage, cards } = review; late += 1; const id = late; review.quick = true; review.late = id; mine.wanted = true;
+        full = mine.work.then(() => (mine.ready ? { paid: p, stage, cards, ...mine.fork.after({ left, reach }, steps).grade(a, keep, line) } : null)); send(id, full);
+      }
+      // A quick grade does not stop the player by itself: the full one is given a moment to say so too, and otherwise tells them afterwards.
+      if (stop && review.late && (review.clear ?? review.loss) >= line) { const x = await soon(full, 800); if (x) review = x; }
+      if (stop && !review.late && !review.rough && (review.clear ?? review.loss) >= line) return { review, held: true, ...view() };
     }
-    if (!owed) { const on = await claim(solve, a, keep); if (on) d = on; else d.apply(a, keep); owed = { review }; }
-    await advance(solve); owed = null; start(); ahead(solve);
+    if (!owed) { const on = await claim(solve, a, keep); if (on) d = on; else d.apply(a, keep); owed = { review };}
+    await advance(solve); owed = null; if (study && !study.over && (d.over || d.mark !== study.mark)) tell('leave', { id: study.id }); start(solve); ahead(solve); last();
     return { review, held: false, ...view() };
   },
 };
 
 // What the second worker is asked. Only the latest rounds are kept, and one that is out of date before it starts is skipped.
-const studies = new Map(); let turn = Promise.resolve(); let newest = 0;
+const studies = new Map(); let turn = Promise.resolve(); let newest = 0; let gone = 0; // gone: the player has left that round
 let hurry = 0; let latest = 0; let playing = Promise.resolve(); // solving ahead: the newest hand sent, and the one being worked on
 /** Values whose big arrays are handed over, not copied. The solve's own tables must stay here. */
 class Gift { constructor(value, solve) { this.value = value; const kept = new Set(); const found = new Set(); const seen = new Set(); const walk = (x, to) => { if (!x || typeof x !== 'object' || seen.has(x)) return; seen.add(x); if (ArrayBuffer.isView(x)) { to.add(x.buffer); return; } for (const y of x instanceof Map ? x.values() : Object.values(x)) walk(y, to); }; walk(solve, kept); walk(value, found); this.buffers = [...found].filter((b) => !kept.has(b) && b.byteLength > 1e5); } }
+// Who goes first on the card: 0, small solves somebody may be about to need; 1, the round the player is in, in full; 2, those to come, in full.
+const jobs = new Set(); const nap = (ms) => new Promise((ok) => { setTimeout(ok, ms); });
+/** Waits while anything more urgent than job is being solved, after giving what the player's side asks next the time to get here. */
+async function room(job, fresh = false) { await nap(fresh ? 60 : 0); while (!job.quit() && [...jobs].some((x) => x.level < job.level)) await nap(5); }
+/** Runs work(job) as one of those. Once `told` its small solve is over. */
+async function queued(level, quit, work) { const job = { level: 0, then: level, quit, fresh: true }; job.told = () => { job.level = job.then; }; job.hold = () => { job.level = job.then; const { fresh } = job; job.fresh = false; return room(job, fresh); }; jobs.add(job); try { return await work(job); } finally { jobs.delete(job); } }
 const aside = {
-  async warm() { return !!await graphics(); },
+  async warm(_, solve) { const gpu = await graphics(); if (gpu) await prepare(gpu, { tree: POST, split: !!solve.badugi && solve.size === 5, groups: solve.group.reduce((x, y) => max(x, y), 0) + 1 }).catch(() => {}); return !!gpu; },
   async hurry({ id }) { hurry = id; return true; },
   async drop({ id }) { latest = id; await playing; return true; },
   async ahead({ id, game, hand, a, keep }, solve) {
     if (game !== GAME) throw new Error('that hand is of another game');
-    latest = id; await playing; if (id !== latest) return null;
-    const work = (async () => {
-      d = (THREE ? Deal3 : Deal).unpack(solve, hand); await bring(solve, [...new Set([solve.game(d.s), ...d.needs(a, keep)])]); d.apply(a, keep); d.gpu = await graphics(); d.quit = () => id !== latest || (hurry === id && 'enough'); let solved = false;
-      for (d.advance(); d.wants !== null || d.due; d.advance()) { if (d.due) { await onTheSpot(d.due); solved = true; } else await bring(solve, [d.wants]); if (id !== latest) return null; }
+    latest = id; const before = playing;
+    const quit = () => id !== latest || (hurry === id && 'enough');
+    const work = queued(2, quit, async (job) => {
+      await before; if (id !== latest) return null;
+      d = (THREE ? Deal3 : Deal).unpack(solve, hand); await bring(solve, [...new Set([solve.game(d.s), ...d.needs(a, keep)])]); d.apply(a, keep); d.gpu = await graphics(); d.quit = quit; d.hold = job.hold; let solved = false;
+      for (d.advance(); d.wants !== null || d.due; d.advance()) { if (d.due) { const at = d.due; job.level = 0; job.fresh = true; d.tell = (y) => { job.told(); if (at === 5) (d.now ?? d).last = y; postMessage({ first: id, hand: d.pack() }); }; await onTheSpot(at); d.tell = null; solved = true; } else await bring(solve, [d.wants]); if (id !== latest) return null; }
       return solved ? new Gift(d.pack(), solve) : null;
-    })(); playing = work.catch(() => null); return work;
+    }); playing = work.catch(() => null); return work;
   },
+  /** The last bets of a hand that has just come to them. */
+  async bets({ id, hand: x }, solve) { return queued(0, () => false, async () => { await playing; const f = Deal.unpack(solve, x); await bring(solve, [solve.game(f.s)]); f.gpu = await graphics(); f.tell = () => postMessage({ first: id, fork: f.pack() }); if (f.gpu) await f.lastRound(); if (!f.river) f.settle(); return f.river ? new Gift(f.pack(), solve) : null; }); },
   key({ key: k }) { key = k; },
-  study({ id, mark }, solve) {
-    newest = id; const work = turn.then(async () => { if (id < newest && !studies.get(id)?.wanted) return null; await bring(solve, [solve.game(mark.s)]); const x = Deal.study(solve, mark, await graphics()); return await x.work(pool).catch(() => false) ? x : null; }); turn = work.catch(() => null);
+  study({ id, mark, have }, solve) {
+    const quit = () => (id < newest || id <= gone) && (!studies.get(id)?.wanted || 'enough');
+    newest = id; const work = turn.then(() => queued(1, quit, async (job) => { if (id < newest && !studies.get(id)?.wanted) return null; await bring(solve, [solve.game(mark.s)]); const x = Deal.study(solve, mark, await graphics()); x.quit = quit; x.hold = job.hold; x.have = have; if (have) job.told(); x.tell = (y) => { job.told(); postMessage({ first: id, found: x.handed(mark.s.stage === 4 ? { turn: y } : { last: y }) }); }; return await x.work(pool).catch(() => false) ? x : null; })); turn = work.catch(() => null);
     studies.set(id, { work: turn, wanted: 0 }); for (const k of studies.keys()) if (k < id - 3) studies.delete(k); return turn.then(Boolean);
   },
+  /** The player has left that round. To grade a play already made there the solve goes on, but not to the end. */
+  async leave({ id }) { gone = max(gone, id); },
+  /** What a finished one found, handed over. */
+  async lend({ id }, solve) { const x = await studies.get(id)?.work; if (!x) return null; studies.delete(id); return new Gift(x.found, solve); },
   async judge({ id, steps, a, keep, line }) { const it = studies.get(id); if (!it) return null; it.wanted += 1; const x = await it.work; if (!x) return null; x.catchUp(steps); return x.grade(a, keep, line); },
 };
 

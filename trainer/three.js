@@ -109,6 +109,16 @@ export class Deal3 {
   /** The hand as plain data, and back, as Deal does it. */
   pack() { const { v, card, front, inner, ...x } = this; return { ...x, front: front.pack(), inner: inner?.pack() ?? null }; }
   static unpack(solve, { front, inner, ...x }) { return Object.assign(Object.create(Deal3.prototype), x, { v: solve, card: null, front: Deal.unpack(solve, front), inner: inner && Deal.unpack(solve, inner) }); }
+  get mark() { return this.inner?.mark; }
+  get solved() { return !!this.inner?.solved; }
+  get early() { return this.inner?.early || 0; }
+  get path() { return this.inner.path; }
+  get left() { return this.now.left; }
+  adopt(x) { this.inner.adopt(x); }
+  set hasty(x) { if (this.inner) this.inner.hasty = x; }
+  set aside(x) { if (this.inner) this.inner.aside = x; }
+  set tell(x) { if (this.inner) this.inner.tell = x; }
+  set hold(x) { if (this.inner) this.inner.hold = x; }
   set quit(x) { if (this.inner) this.inner.quit = x; }
   set clear(x) { if (this.inner) this.inner.clear = x; }
 

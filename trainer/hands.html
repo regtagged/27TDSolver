@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hand rankings</title>
+<link rel="stylesheet" href="ui.css">
+<style>
+main{grid-template-columns:minmax(0,1fr) 340px}.side{display:grid;gap:16px;min-width:0}
+#find{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}#q{width:100%;border-color:var(--line)}
+#count{font-size:14px;min-height:20px;margin:8px 0}#count.bad{color:var(--bad)}
+.wrap{overflow-x:auto}.wait{min-height:800px}#list th{white-space:nowrap}#list th button{background:none;padding:0 4px;min-height:30px;margin-right:-4px;font-size:13px}#list th[aria-sort] button{color:var(--ink);font-weight:600}
+th,td{text-align:right;padding:4px 8px;border-top:1px solid var(--line)}thead th{border:0}#list>thead th:nth-child(2),#list>tbody>tr>td:nth-child(2),#one th:first-child,#one td:first-child{text-align:left}
+#list tbody tr:not(.more){cursor:pointer}#list tbody tr:not(.more):hover,#list tr[aria-selected=true]{background:var(--raise)}#list .more>td{padding:8px 0 16px;border:0;text-align:left}
+.hand{display:inline-flex;gap:3px;background:none;padding:2px;min-height:0;border:0}
+.c{width:25px;height:29px;border-radius:4px;border:1px solid var(--line);background:var(--face);display:grid;place-content:center;text-align:center;font-weight:700;font-size:14px;line-height:1;color:#16181b}.c small{font-size:11px;display:block;line-height:1}
+.c.s1{color:#c4281c}.c.s2{color:#1f5fbf}.c.s3{color:#1a7040}.c.out{background:none;color:var(--soft);border:1px dashed var(--soft)}
+.foot{display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between;align-items:center;margin-top:12px;font-size:14px}.pager{display:flex;gap:4px;align-items:center}.pager button{min-width:38px;padding:4px}.pager span{min-width:92px;text-align:center}.hint{font-size:13px;color:var(--soft);flex:1 1 300px}
+.f{display:grid;gap:4px;margin-top:12px;font-size:14px}.f select,.f input{width:100%}.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}.check{margin-top:12px;font-size:14px}
+svg{display:block;width:100%;height:auto;touch-action:pan-y}#plot{margin-top:8px}#plot text{fill:var(--soft);font-size:11px}
+#one table{margin-top:12px;font-size:14px}#one td,#one th{padding:4px}#one p{margin-top:8px;font-size:14px}#one td small{display:block;white-space:nowrap;color:var(--soft);font-size:13px}#one .c{width:36px;height:46px;font-size:20px}#one .c small{font-size:14px}#one .hand{padding:0}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:560px){header label{flex:1 1 45%;flex-direction:column;align-items:stretch;gap:2px}header label select{min-width:0}.pages{flex:1}#theme{order:-1}.pages{order:-2}
+th,td{padding:4px 2px}#list>thead th:nth-child(4),#list>tbody>tr:not(.more)>td:nth-child(4){display:none}main section{padding:12px 8px}.hand{gap:2px}.c{width:22px}#list th button{padding:0 2px;margin-right:-2px}}
+</style>
+<script>try { document.documentElement.dataset.theme = localStorage.getItem('td27-theme') || 'dark'; } catch { document.documentElement.dataset.theme = 'dark'; }</script>
+</head>
+<body>
+<main>
+<header>
+  <div class="pages"><a id="play" href="/">Trainer</a><h1>Hand rankings</h1></div>
+  <label><span>Game</span> <select id="game"><option value="seven">2-7 triple draw</option><option value="single">2-7 single draw</option><option value="ace-five">A-5 triple draw</option><option value="badugi">Badugi</option><option value="badeucey">Badeucey</option><option value="badacey">Badacey</option></select></label>
+  <label><span>Position</span> <select id="seat"><option value="0">Out of position</option><option value="1">In position</option></select></label>
+  <label><span>Against</span> <select id="others"><option value="1">One player</option><option value="2">Two players</option></select></label>
+  <label><span>Holding</span> <select id="range"><option value="0">Any hand</option><option value="1">Best 75%</option><option value="2">Best 50%</option><option value="3">Best 25%</option><option value="4">Best 10%</option></select></label>
+  <button id="theme"></button>
+</header>
+<section aria-label="Hands">
+  <div id="find"><input id="q" type="search" aria-label="Search hands" aria-describedby="count" placeholder="Search cards: 2347, or 2s 3s" autocomplete="off" autocapitalize="characters" spellcheck="false"><button id="clear">Clear filters</button></div>
+  <p id="count" role="status">Loading…</p>
+  <div class="wrap wait"><table id="list"><thead><tr></tr></thead><tbody></tbody></table></div>
+  <div class="foot"><p class="hint" id="setting"></p><div class="pager" id="pager"></div></div>
+</section>
+<div class="side">
+  <section aria-label="Filters"><h2>Filters</h2>
+    <label class="f">Without these cards<input id="no" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="8 9"></label>
+    <div class="two dugi2"><label class="f">Cards drawn<select id="draw"></select></label><label class="f dugi">Badugi of<select id="size"><option value="">Any size</option><option value="4">Four cards</option><option value="3">Three cards</option><option value="2">Two cards</option><option value="1">One card</option></select></label></div>
+    <label class="f dugi">Cards in the badugi<input id="in" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="2 3 4"></label>
+    <div class="f" role="group" aria-labelledby="cut"><span id="cut">Range in % (0 is the best hand)</span><div class="two"><input id="lo" type="number" min="0" max="100" step="1" value="0" aria-label="From"><input id="hi" type="number" min="0" max="100" step="1" value="100" aria-label="To"></div></div>
+    <label class="f solved">Solver’s play<select id="does"><option value="">Any</option><option value="open">Button raises</option><option value="pass">Button folds</option><option value="defend">Big blind plays against a raise</option><option value="three">Big blind reraises</option><option value="give">Big blind folds to a raise</option></select></label>
+    <label class="check"><input type="checkbox" id="suits"> Show each suit pattern</label>
+  </section>
+  <section id="one" aria-label="Chosen hand" aria-live="polite" hidden></section>
+  <section aria-labelledby="plotName"><h2 id="plotName">Equity, best hand to worst</h2><svg id="plot" viewBox="0 0 320 200" role="img"></svg><p class="hint" id="plotText"></p></section>
+</div>
+</main>
+<script src="ui.js"></script>
+<script>
+const $ = (id) => document.getElementById(id), SVG = 'http://www.w3.org/2000/svg';
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const load = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } }, save = (k, v) => { try { localStorage.setItem(k, v); } catch { /* private window */ } };
+const SUIT = '♠♥♦♣', NAMES = ['spades', 'hearts', 'diamonds', 'clubs'], RANGES = ['Any hand', 'Best 75%', 'Best 50%', 'Best 25%', 'Best 10%'], PAGE = 20;
+const share = (x) => (x < 0.0001 ? '<0.01%' : pct(x, x < 0.0995 ? 2 : 1)); // of all hands
+const pct = (x, d = 1) => `${(100 * x).toFixed(d)}%`, bb = (x) => `${x < 0 ? '−' : ''}${Math.abs(x).toFixed(2)}`, drawn = (n) => (n ? `Draw ${n}` : 'Pat');
+let D = null, rows = [], list = [], page = 0, picked = null, sort = { by: 'eq', dir: -1 }, token = 0, asked = UI.read(); const kept = new Map();
+
+/** Reads a game's file: see gpu/hands-pack.mjs. Every row is one pattern of suits; those with one `grp` play alike. */
+async function open(game) {
+  if (kept.has(game)) return kept.get(game);
+  const r = await fetch(`data/hands/${game}.bin`); if (!r.ok) throw new Error('missing');
+  const b = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(); const u = new Uint8Array(b); const end = u.indexOf(10) + 1; const d = JSON.parse(new TextDecoder().decode(u.subarray(0, end))); let at = end; const { N, S, K } = d;
+  const take = (Kind, n) => { const x = new Kind(b, at, n); at += x.byteLength + (-x.byteLength & 3); return x; };
+  Object.assign(d, { cards: take(Uint8Array, N * S), combos: take(Uint8Array, N), grp: take(Uint32Array, N), eq: take(Uint16Array, N * K), keep: take(Uint8Array, N * K * 5 / 2) }); if (d.solved) Object.assign(d, { plays: take(Uint8Array, 3 * N), worth: take(Int16Array, 3 * N) });
+  d.low = game === 'ace-five' || game === 'badugi' || game === 'badacey'; d.R = d.low ? 'A23456789TJQK' : '23456789TJQKA'; d.dugi = ['badugi', 'badeucey', 'badacey'].includes(game); d.each = Array.from({ length: N }, (_, i) => one(d, [i]));
+  const by = Array.from({ length: d.groups }, () => []); for (let i = 0; i < N; i += 1) by[d.grp[i]].push(i); d.grouped = by.map((x) => one(d, x)); kept.set(game, d); return d;
+}
+/** A line of the list: the patterns of suits in it, and the one that stands for them, the most common. */
+function one(d, of) { let n = 0, i = of[0]; for (const j of of) { n += d.combos[j]; if (d.combos[j] > d.combos[i]) i = j; } return { of, i, n }; }
+const mean = (r, f) => { let z = 0; for (const j of r.of) z += D.combos[j] * f(j); return z / r.n; };
+const at = () => ((Number($('others').value) - 1) * 5 + Number($('range').value)) * 2 + Number($('seat').value);
+/** The cards hand i keeps in setting k. Last to draw it can depend on how many the others drew: m, or else the most common. */
+const keeps = (k, i, m) => D.keep[D.N * (k & 1 ? D.K / 2 + 4 * (k >> 1) + (m ?? usual(k)) : k >> 1) + i];
+const usual = (k) => D.seen[k].indexOf(Math.max(...D.seen[k]));
+let bad = false, stands = false; // whether what was typed makes no sense, and whether suits were typed
+const cardsOf = (i) => D.cards.subarray(i * D.S, i * D.S + D.S), bits = (m) => { let n = 0; for (let x = m; x; x &= x - 1) n += 1; return n; };
+/** The best badugi in a hand: the most cards of different ranks and suits, then the lowest. */
+function badugi(h) {
+  let best = 0, top = null;
+  for (let m = 1; m < 1 << h.length; m += 1) {
+    let r = 0, s = 0, n = 0, ok = true; const x = []; for (let i = h.length - 1; i >= 0 && ok; i -= 1) if (m >> i & 1) { const a = 1 << (h[i] >> 2), b = 1 << (h[i] & 3); if (r & a || s & b) ok = false; r |= a; s |= b; n += 1; x.push(h[i] >> 2); }
+    if (!ok || n > 4) continue; let d = top ? top[0] - n : -1; for (let i = 0; i < n && !d; i += 1) d = x[i] - top[i + 1]; if (d < 0) { best = m; top = [n, ...x]; }
+  }
+  return best;
+}
+const dugiOf = (r) => (r.dugi ??= badugi(cardsOf(r.i)));
+
+/** Reads "2347", "A♠ 2s 10": ranks, some with suits. Suits stand for any suits that differ in the same places. Null if it makes no sense. */
+function parse(text) {
+  const s = text.replace(/10/g, 'T').replace(/[\s,.-]+/g, '').replace(/[♠♤]/g, 's').replace(/[♥♡]/g, 'h').replace(/[♦♢]/g, 'd').replace(/[♣♧]/g, 'c'); const out = [];
+  for (let i = 0; i < s.length;) { const r = D.R.indexOf(s[i].toUpperCase()); if (r < 0) return null; const u = 'shdc'.indexOf((s[i + 1] ?? '?').toLowerCase()); out.push({ r, s: u < 0 ? null : u }); i += u < 0 ? 1 : 2; }
+  return out;
+}
+function has(h, want, k = 0, used = 0, map = [-1, -1, -1, -1]) {
+  if (k === want.length) return true; const { r, s } = want[k];
+  for (let i = 0; i < h.length; i += 1) {
+    if (used >> i & 1 || h[i] >> 2 !== r) continue; const u = h[i] & 3;
+    if (s === null) { if (has(h, want, k + 1, used | 1 << i, map)) return true; continue; }
+    if (map[s] === u || (map[s] < 0 && !map.includes(u))) { const m = [...map]; m[s] = u; if (has(h, want, k + 1, used | 1 << i, m)) return true; }
+  }
+  return false;
+}
+
+/** Works out the list again: numbers for these opponents, then the filters, then the order. */
+function find() {
+  const q = parse($('q').value), no = parse($('no').value), inside = D.dugi ? parse($('in').value) : [], k = at(), { N } = D, suited = q?.some((x) => x.s !== null);
+  $('q').setAttribute('aria-invalid', String(!q)); $('no').setAttribute('aria-invalid', String(!no)); $('in').setAttribute('aria-invalid', String(!inside));
+  rows = $('suits').checked || suited ? D.each : D.grouped;
+  for (const r of rows) {
+    r.eq = mean(r, (j) => D.eq[k * N + j]) / 65535; r.keep = keeps(k, r.i); r.draw = D.S - bits(r.keep);
+    if (D.solved && r.open === undefined) { r.open = mean(r, (j) => D.plays[j]) / 100; r.call = mean(r, (j) => D.plays[N + j]) / 100; r.three = mean(r, (j) => D.plays[2 * N + j]) / 100; const w = [0, 1, 2].map((x) => mean(r, (j) => D.worth[x * N + j]) / 100); r.w = w; r.btn = r.open >= 0.5 ? w[0] : -0.5; r.bb = 1 - r.call - r.three > 0.5 ? -1 : r.three > r.call ? w[2] : w[1]; }
+  }
+  const best = [...rows].sort((a, b) => b.eq - a.eq); let z = 0; const total = rows.reduce((s, r) => s + r.n, 0); for (const r of best) { z += r.n; r.top = z / total; } D.order = best; D.total = total;
+  const lo = Math.max(0, Number($('lo').value) || 0) / 100, hi = $('hi').value === '' ? 1 : Math.min(100, Number($('hi').value)) / 100, draw = $('draw').value, size = D.dugi ? $('size').value : '', does = D.solved ? $('does').value : ''; const ban = new Set((no ?? []).map((x) => x.r));
+  list = !q || !no || !inside ? [] : rows.filter((r) => {
+    if (r.top < lo - 1e-12 || r.top - r.n / total >= hi || (draw !== '' && r.draw !== Number(draw))) return false; const h = cardsOf(r.i); if (ban.size) for (const c of h) if (ban.has(c >> 2)) return false;
+    if (q.length && (q.length > D.S || !has(h, q))) return false;
+    if (size || inside.length) { const m = dugiOf(r); if (size && bits(m) !== Number(size)) return false; if (inside.length) { const x = [...h].filter((_, i) => m >> i & 1); if (!has(x, inside.map((y) => ({ r: y.r, s: null })))) return false; } }
+    if (does) { const fold = 1 - r.call - r.three; if (!(does === 'open' ? r.open >= 0.5 : does === 'pass' ? r.open < 0.5 : does === 'give' ? fold > 0.5 : does === 'defend' ? fold <= 0.5 : r.three >= 0.5)) return false; }
+    return true;
+  });
+  const key = { eq: (r) => r.eq, n: (r) => r.n, draw: (r) => r.draw, btn: (r) => r.btn, bb: (r) => r.bb }[sort.by]; list.sort((a, b) => sort.dir * (key(a) - key(b)) || a.top - b.top);
+  bad = !q || !no || !inside; stands = !!suited;
+}
+
+/** Cards from high to low, those thrown away faded. Suits are left out where they make no difference. */
+function hand(r, tag = 'span') {
+  const h = cardsOf(r.i), box = el(tag, 'hand'), plain = r.of.length > 1 && !D.dugi && !(D.game !== 'ace-five' && matters(h, r.keep)); const words = [];
+  [...h].map((c, i) => [c, i]).reverse().forEach(([c, i]) => { const out = !(r.keep >> i & 1); const t = el('span', `c${plain ? '' : ` s${c & 3}`}${out ? ' out' : ''}`, D.R[c >> 2]); if (!plain) t.append(el('small', '', SUIT[c & 3])); box.append(t); words.push(`${D.R[c >> 2]}${plain ? '' : ` of ${NAMES[c & 3]}`}${out ? ', thrown away' : ''}`); });
+  box.setAttribute('aria-label', words.join('; ')); if (tag === 'span') box.setAttribute('role', 'img'); return box;
+}
+const matters = (h, keep) => { const s = (m) => new Set([...h].filter((_, i) => m >> i & 1).map((c) => c & 3)).size === 1; return s(31) || (bits(keep) === 4 && s(keep)); };
+
+function draw() {
+  const cols = [['', 'Top'], ['', 'Hand'], ['eq', 'Equity'], ['n', 'Combos'], ['draw', 'Draw'], ...(D.solved ? [['btn', 'BTN EV'], ['bb', 'BB EV']] : [])];
+  $('list').tHead.rows[0].replaceChildren(...cols.map(([k, name]) => { const th = el('th'); th.scope = 'col'; if (!k) { th.textContent = name; return th; } const b = el('button', '', `${name}${sort.by === k ? (sort.dir < 0 ? ' ↓' : ' ↑') : ''}`); if (sort.by === k) th.setAttribute('aria-sort', sort.dir < 0 ? 'descending' : 'ascending'); b.onclick = () => { sort = sort.by === k ? { by: k, dir: -sort.dir } : { by: k, dir: k === 'draw' ? 1 : -1 }; page = 0; update(); [...$('list').tHead.querySelectorAll('button')].find((x) => x.textContent.startsWith(name))?.focus(); }; th.append(b); return th; }));
+  const pages = Math.max(1, Math.ceil(list.length / PAGE)); page = Math.min(page, pages - 1);
+  $('list').tBodies[0].replaceChildren(...list.slice(page * PAGE, page * PAGE + PAGE).map((r) => {
+    const tr = el('tr'); tr.setAttribute('aria-selected', String(r === picked)); const h = el('td'); const b = hand(r, 'button'); b.onclick = (e) => { e.stopPropagation(); choose(r); }; h.append(b);
+    tr.append(el('td', 'soft', share(r.top)), h, el('td', '', pct(r.eq)), el('td', '', r.n.toLocaleString()), el('td', '', r.draw || 'Pat')); if (D.solved) tr.append(el('td', r.open < 0.5 ? 'soft' : '', r.open < 0.5 ? 'Fold' : bb(r.btn)), el('td', r.bb === -1 ? 'soft' : '', r.bb === -1 ? 'Fold' : bb(r.bb))); tr.onclick = () => { if (!String(getSelection())) choose(r); }; return tr;
+  }));
+  place();
+  const n = list.reduce((z, r) => z + r.n, 0), all = list.length === rows.length, part = n / D.total;
+  $('count').className = bad ? 'bad' : ''; $('count').textContent = bad ? `Use the cards ${[...D.R].join(' ')}, with s h d c after one for its suit.` : !n ? 'No hand fits these filters.' : `${list.length.toLocaleString()} hands${all ? '' : `, ${n.toLocaleString()} combos (${pct(part, part < 0.01 ? 3 : 1)}), average equity ${pct(list.reduce((z, r) => z + r.n * r.eq, 0) / n)}`}${stands ? '. Suits stand for any that differ in the same places.' : ''}`;
+  $('clear').disabled = !filtered();
+  const go = (p, text, label) => { const b = el('button', '', text); b.disabled = p < 0 || p >= pages || p === page; b.setAttribute('aria-label', label); b.onclick = () => { page = p; draw(); address(); $('list').scrollIntoView({ block: 'nearest' }); }; return b; };
+  $('pager').hidden = pages === 1; $('pager').replaceChildren(go(0, '«', 'First page'), go(page - 1, '‹', 'Page before'), el('span', '', `${(page + 1).toLocaleString()} of ${pages.toLocaleString()}`), go(page + 1, '›', 'Next page'), go(pages - 1, '»', 'Last page'));
+}
+
+/** The chosen hand's numbers: beside the list, or on a narrow screen under its row. */
+const ONE = $('one'), NARROW = matchMedia('(max-width:900px)'); NARROW.onchange = () => { if (D) draw(); };
+function place() {
+  const row = NARROW.matches && [...$('list').tBodies[0].rows].find((x) => x.getAttribute('aria-selected') === 'true');
+  if (row) { const tr = el('tr', 'more'), td = el('td'); td.colSpan = row.cells.length; td.append(ONE); tr.append(td); row.after(tr); } else document.querySelector('.side').children[0].after(ONE);
+}
+function choose(r) { picked = r === picked ? null : r; draw(); showOne(); plot(); [...$('list').tBodies[0].rows].find((x) => x.getAttribute('aria-selected') === 'true')?.querySelector('button').focus({ preventScroll: true }); address(); }
+function showOne() {
+  const box = ONE, r = picked; box.hidden = !r; if (!r) return; const { N } = D;
+  /** A small table: its heads, each with how many columns it is over, then its rows. */
+  const grid = (heads, lines) => { const t = el('table'), h = el('thead'), b = el('tbody'); for (const x of heads) { const tr = el('tr'); for (const [text, span = 1] of x) { const c = el(text ? 'th' : 'td', '', text); c.colSpan = span; if (text) c.scope = span > 1 ? 'colgroup' : 'col'; tr.append(c); } h.append(tr); } for (const x of lines) { const tr = el('tr'); tr.append(...x.map((y) => { const c = el('td'); c.append(...[y].flat()); return c; })); b.append(tr); } t.append(h, b); return t; };
+  const about = [`Top ${share(r.top)}. ${r.n.toLocaleString()} combos${r.of.length > 1 ? ` in ${r.of.length} suit patterns` : ''}.`]; if (D.dugi) { const h = cardsOf(r.i), m = dugiOf(r); about.push(`Badugi: ${[...h].filter((_, i) => m >> i & 1).reverse().map((c) => D.R[c >> 2]).join('-')} (${bits(m)} card${bits(m) > 1 ? 's' : ''}).`); }
+  // In position, what it does against each number the others may have drawn, where that differs.
+  const k = at(); if (k & 1) { const does = [0, 1, 2, 3].filter((m) => D.seen[k][m] >= 0.005).map((m) => [m, keeps(k, r.i, m)]); if (new Set(does.map((x) => x[1])).size > 1) { const few = $('others').value === '2' ? 'fewest drawn by the others' : 'the other player draws'; const say = (x) => { const h = cardsOf(r.i), out = [...h].filter((_, i) => !(x >> i & 1)).reverse(); return out.length ? `throw ${out.map((c) => D.R[c >> 2] + (D.dugi || [...h].filter((y) => y >> 2 === c >> 2).length > 1 ? SUIT[c & 3] : '')).join(' ')}` : 'stand pat'; }; about.push(`By the number ${few}: ${does.map(([m, x]) => `${m || 'none'}${m === 3 ? ' or more' : ''}, ${say(x)}`).join('; ')}.`); } }
+  box.replaceChildren(hand(r), el('p', '', about.join(' ')), grid([[['Equity'], ['Heads-up', 2], ['Three-way', 2]], [['Against'], ...['OOP', 'IP', 'OOP', 'IP'].map((x) => [x])]], RANGES.map((name, i) => [name, ...[0, 1, 10, 11].map((o) => pct(mean(r, (j) => D.eq[(2 * i + o) * N + j]) / 65535))])));
+  if (D.solved) { const cell = (p, w) => [`${Math.round(100 * p)}%`, el('small', '', `${w > 0 ? '+' : ''}${bb(w)}`)]; box.append(grid([[['Solver, EV in bb'], ['Folds'], ['Calls'], ['Raises']]], [['Button', cell(1 - r.open, -0.5), '–', cell(r.open, r.w[0])], ['Big blind, after a raise', cell(1 - r.call - r.three, -1), cell(r.call, r.w[1]), cell(r.three, r.w[2])]])); }
+}
+
+const X = (x) => 34 + 278 * x, Y = (y) => 8 + 168 * (1 - y); let still = '';
+function plot() {
+  const s = (tag, a, text) => { const e = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); if (text !== undefined) e.textContent = text; return e; }; const out = [];
+  for (const v of [0, 0.25, 0.5, 0.75, 1]) out.push(s('line', { x1: 34, x2: 312, y1: Y(v), y2: Y(v), stroke: 'var(--line)' }), s('text', { x: 28, y: Y(v) + 4, 'text-anchor': 'end' }, `${100 * v}%`), s('text', { x: X(v), y: 194, 'text-anchor': v ? v === 1 ? 'end' : 'middle' : 'start' }, `${100 * v}%`));
+  let d = '', last = -1; for (const r of D.order) { const x = X(r.top - r.n / D.total / 2); if (x - last < 0.4 && last >= 0) continue; d += `${d ? 'L' : 'M'}${x.toFixed(1)} ${Y(r.eq).toFixed(1)}`; last = x; } out.push(s('path', { d, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+  const some = list.length <= 300 && list.length < rows.length, mark = (r, size) => s('circle', { cx: X(r.top - r.n / D.total / 2).toFixed(1), cy: Y(r.eq).toFixed(1), r: size, fill: 'var(--dot)', stroke: 'var(--card)', 'stroke-width': 1.5 }); if (some) for (const r of list) out.push(mark(r, 4)); if (picked) out.push(mark(picked, 6));
+  $('plot').replaceChildren(...out, s('line', { id: 'cross', y1: 8, y2: 176, stroke: 'var(--soft)', visibility: 'hidden' })); $('plot').setAttribute('aria-label', `From ${pct(D.order[0].eq)} down to ${pct(D.order.at(-1).eq)}`);
+  still = some && list.length ? 'Dots are the hands you found.' : 'Point at the line to see the hand there.'; $('plotText').textContent = still;
+}
+$('plot').onpointermove = (e) => { if (!D?.order) return; const b = $('plot').getBoundingClientRect(), x = (320 * (e.clientX - b.left) / b.width - 34) / 278, line = $('cross'); if (x < 0 || x > 1) { $('plot').onpointerleave(); return; } let a = 0, z = D.order.length - 1; while (a < z) { const m = (a + z) >> 1; if (D.order[m].top < x) a = m + 1; else z = m; } const r = D.order[a]; line.setAttribute('x1', X(x)); line.setAttribute('x2', X(x)); line.setAttribute('visibility', 'visible'); $('plotText').textContent = `Best ${pct(x)}: ${[...cardsOf(r.i)].reverse().map((c) => D.R[c >> 2] + (D.dugi ? SUIT[c & 3] : '')).join(' ')} has ${pct(r.eq)}`; };
+$('plot').onpointerleave = () => { $('cross')?.setAttribute('visibility', 'hidden'); $('plotText').textContent = still; };
+
+function update() { if (!D) return; const was = picked; $('setting').textContent = `Equity is your share of the pot if nobody bets. You draw ${$('seat').value === '1' ? 'last' : 'first'}, and everyone sees how many cards the others draw.${$('others').value === '2' ? ' One of the two players holds one of the best 10 to 40% of hands and draws in between.' : ''}${D.solved ? ' BTN EV and BB EV: big blinds the heads-up solver wins on the button, and in the big blind after a raise.' : ''}`; find(); if (was && !rows.includes(was)) picked = rows.find((r) => r.i === was.i) ?? rows.find((r) => r.of.includes(was.i)) ?? null; draw(); showOne(); plot(); address(); }
+// Every setting and filter, with the value that says nothing.
+const FILTERS = [['seat', '0'], ['others', '1'], ['range', '0'], ['q', ''], ['no', ''], ['in', ''], ['draw', ''], ['size', ''], ['lo', '0'], ['hi', '100'], ['does', ''], ['suits', false]], now = (id) => (id === 'suits' ? $(id).checked : $(id).value);
+const filtered = () => FILTERS.slice(3).some(([id, none]) => now(id) !== none);
+/** Puts what is on the page into its address. */
+const address = () => UI.keep({ game: $('game').value, ...Object.fromEntries(FILTERS.map(([id, none]) => [id, now(id) === none ? '' : now(id)])), sort: sort.by === 'eq' && sort.dir < 0 ? '' : `${sort.dir < 0 ? '-' : ''}${sort.by}`, page: page ? page + 1 : '', pick: picked?.i });
+async function change() {
+  const game = $('game').value, mine = ++token; save('td27-ranked', game); $('count').textContent = 'Loading…'; $('play').href = game === 'single' ? '/' : `/?game=${game}`; let d; try { d = await open(game); } catch { if (mine === token) { D = null; list = []; $('list').tBodies[0].replaceChildren(); $('pager').replaceChildren(); $('count').textContent = 'No rankings for this game yet.'; $('list').parentNode.classList.remove('wait'); } return; }
+  if (mine !== token) return; D = d; picked = null; page = 0; sort = { by: 'eq', dir: -1 }; for (const x of document.querySelectorAll('.dugi')) x.hidden = !d.dugi; for (const x of document.querySelectorAll('.solved')) x.hidden = !d.solved;
+  const was = $('draw').value; $('draw').replaceChildren(new Option('Any', ''), ...Array.from({ length: d.S + 1 }, (_, i) => new Option(drawn(i), i))); $('draw').value = was; if ($('draw').selectedIndex < 0) $('draw').value = ''; document.title = `${$('game').selectedOptions[0].text}: hand rankings`; $('list').parentNode.classList.remove('wait');
+  // The first time, what the address asks for.
+  if (asked) { const a = asked; asked = null; for (const [id] of FILTERS) if (a[id] !== undefined) { if (id === 'suits') $(id).checked = true; else $(id).value = a[id]; if ($(id).selectedIndex < 0) $(id).selectedIndex = 0; } const [, down, by] = /^(-?)(eq|n|draw|btn|bb)$/.exec(a.sort ?? '') ?? []; if (by && (d.solved || !/^b/.test(by))) sort = { by, dir: down ? -1 : 1 }; page = Math.max(0, Number(a.page) - 1 || 0); picked = d.grouped.find((r) => r.of.includes(Number(a.pick))) ?? null; }
+  update();
+}
+for (const id of ['seat', 'others', 'range', 'q', 'no', 'in', 'lo', 'hi', 'draw', 'size', 'does', 'suits']) $(id).oninput = () => { page = 0; clearTimeout(update.t); update.t = setTimeout(update, id === 'q' || id === 'no' || id === 'in' ? 80 : 0); };
+$('clear').onclick = () => { for (const id of ['q', 'no', 'in', 'draw', 'size', 'does']) $(id).value = ''; $('lo').value = 0; $('hi').value = 100; $('suits').checked = false; page = 0; picked = null; update(); $('q').focus(); };
+$('game').onchange = change; UI.theme($('theme'));
+{ const g = asked?.game || load('td27-ranked', 'seven'); $('game').value = g; if ($('game').selectedIndex < 0) $('game').value = 'seven'; } change();
+</script>
+</body>
+</html>

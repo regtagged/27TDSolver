@@ -515,8 +515,8 @@ export class Deal {
   spread(seat, want) {
     const { v } = this; const got = []; let mass = 0; let held = 0; const all = new Float64Array(6).fill(1); const mine = this.path.filter((e) => e.seat === seat); const tell = (e) => ({ s: e.s, a: e.a, often: e.often ?? all, usual: e.usual ?? 0 });
     // Looking a hand up in a saved spot takes some 50 us and dealing one next to nothing: so hands are dealt until enough fit the bets before that, however rare those are, and only so many are looked up.
-    const few = v.book?.few || 0; const cut = few ? mine.findIndex((e) => e.s.stage > 3) : -1; const early = cut < 0 ? mine : mine.slice(0, cut); const enough = cut < 0 ? want * 2 : few; const pools = v.pools ?? 6; const from = performance.now();
-    for (let k = 0; k < pools && held < enough && (k < 6 || performance.now() - from < (v.patience ?? Infinity)); k += 1) {
+    const few = v.book?.few || 0; const cut = few ? mine.findIndex((e) => e.s.stage > 3) : -1; const early = cut < 0 ? mine : mine.slice(0, cut); const enough = cut < 0 ? want * 2 : few; const pools = v.pools ?? 6; const from = performance.now(); const patience = (v.patience ?? Infinity) * (cut < 0 ? Math.min(1, want / 24000) : 1); // a small solve is wanted soon
+    for (let k = 0; k < pools && held < enough && (k < 6 || performance.now() - from < patience); k += 1) {
       const t = Object.create(Deal.prototype); t.v = v; t.lo = 0; t.hi = 0; t.crowd(50000);
       for (const e of early) if (t.n) t.see(tell(e));
       if (!t.n) continue;

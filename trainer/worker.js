@@ -77,6 +77,9 @@ async function whole(name, tell) {
   if (got !== size) throw new Offline(); return out;
 }
 
+/** Late solves need many different hands to learn from, so on this computer they are dealt for longer where few fit the bets. The saved spots have their own setting. */
+const varied = (solve) => { if (HOME && !solve.book) { solve.pools = 400; solve.patience = 1500; } return solve; };
+
 async function load() {
   m = await manifest(); if (THREE) return new Three[GAME.slice(6)](await (await get(`${DATA}/tree.json`, { cache: 'no-cache' })).json(), await whole('early.bin', (got, size) => postMessage({ got, size })));
   if (!zipped()) return new (SPLIT ? Split : Badugi)(await whole('early.bin', (got, size) => postMessage({ got, size })));
@@ -91,8 +94,8 @@ async function load() {
   const book = GAME ? null : await get('data/book/book.json', { cache: 'no-cache' }).then((r) => r.json()).catch(() => null); // there or not: without it those rounds are solved as they come
   if (book) solve.book = new Book(solve, await Promise.all(book.rounds.filter((x) => !DEEP || x.stage === 4).map(async (x) => { const [play, worth] = await Promise.all([x.play, ...(DEEP ? [] : [x.worth])].map((name) => whole(`book/${name}`, () => {}))); return [play.buffer, worth?.buffer]; })));
   // Or as spots solved in full beforehand (gpu/keep.mjs), of which each is fetched when a hand comes to it. That is waited for: it takes a few ms from this computer. The others are solved as they come.
-  const late = GAME || book || !HOME ? null : await get('data/late/index.json', { cache: 'no-cache' }).then((r) => r.json()).catch(() => null);
-  if (late) { const has = new Set(late); const { Kept } = await import('./kept.js'); solve.book = new Kept(solve, (id) => { if (!has.has(id)) return null; const x = new XMLHttpRequest(); x.open('GET', new URL(`data/late/${id}.bin`, import.meta.url), false); x.responseType = 'arraybuffer'; try { x.send(); } catch { return null; } return x.status === 200 ? new Uint8Array(x.response) : null; }); solve.book.few = 16000; solve.pools = 400; solve.patience = 1500; }
+  const LATE = { '': 'late', 'ace-five': 'late-ace' }[GAME]; const late = !LATE || book || !HOME ? null : await get(`data/${LATE}/index.json`, { cache: 'no-cache' }).then((r) => r.json()).catch(() => null);
+  if (late) { const has = new Set(late); const { Kept } = await import('./kept.js'); solve.book = new Kept(solve, (id) => { if (!has.has(id)) return null; const x = new XMLHttpRequest(); x.open('GET', new URL(`data/${LATE}/${id}.bin`, import.meta.url), false); x.responseType = 'arraybuffer'; try { x.send(); } catch { return null; } return x.status === 200 ? new Uint8Array(x.response) : null; }); solve.book.few = 16000; solve.pools = 400; solve.patience = 1500; }
   return solve;
 }
 
@@ -311,7 +314,7 @@ const aside = {
 onmessage = async ({ data: { n, name, body } }) => {
   try {
     if (name === 'open') { postMessage({ n, value: await open(body) }); return; }
-    if (name !== 'key') ready ??= load().catch((e) => { ready = null; throw e; });
+    if (name !== 'key') ready ??= load().then(varied).catch((e) => { ready = null; throw e; });
     const value = await (DEEP ? aside : api)[name](body, name === 'key' ? null : await ready); if (value instanceof Gift) postMessage({ n, value: value.value }, value.buffers); else postMessage({ n, value });
   } catch (e) {
     postMessage({ n, error: e instanceof RangeError ? 'This device does not have enough free memory for the solve. Try a computer.' : e instanceof Offline ? 'The solve could not be downloaded. Check your connection and try again.' : e.message });

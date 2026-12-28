@@ -326,6 +326,7 @@ const LAST_GPU = 24000; const LAST_GPU_PASSES = [90, 150]; const TURN = 24000; c
 // When a solve is worth playing from while it goes on, by round. From stored play that gives up 12 bb/100, 45 passes of the last draw got to 1.9 and 150 to 0.7.
 const EARLY = { 6: 48 };
 // Before the last draw is over a full solve takes long to set up as well, so a small one of its own comes first: hands, passes.
+const SUITS = [0, 1, 2, 3].flatMap((a) => [0, 1, 2, 3].flatMap((b) => [0, 1, 2, 3].flatMap((c) => (a === b || a === c || b === c ? [] : [[a, b, c, 6 - a - b - c]]))));
 const QUICK = { 4: [6000, 24], 5: [8000, 40] };
 const RIVER = 4000; const RIVER_CROWD = 8000;
 // And on a graphics card.
@@ -512,18 +513,38 @@ export class Deal {
    * the other side is up against. Null where the hand was not played from the start, or is too rare.
    */
   spread(seat, want) {
-    const got = []; let mass = 0; let held = 0; const all = new Float64Array(6).fill(1);
-    for (let k = 0; k < (this.v.pools ?? 6) && held < want * 2; k += 1) {
-      const t = Object.create(Deal.prototype); t.v = this.v; t.lo = 0; t.hi = 0; t.crowd(50000); let many = true;
-      for (const e of this.path) if (e.seat === seat && t.n) { if (many && e.s.stage > 3 && this.v.book?.few) { many = false; const z = t.mass; t.thin(this.v.book.few); t.mass = z; } t.see({ s: e.s, a: e.a, often: e.often ?? all, usual: e.usual ?? 0 }); }
+    const { v } = this; const got = []; let mass = 0; let held = 0; const all = new Float64Array(6).fill(1); const mine = this.path.filter((e) => e.seat === seat); const tell = (e) => ({ s: e.s, a: e.a, often: e.often ?? all, usual: e.usual ?? 0 });
+    // Looking a hand up in a saved spot takes some 50 us and dealing one next to nothing: so hands are dealt until enough fit the bets before that, however rare those are, and only so many are looked up.
+    const few = v.book?.few || 0; const cut = few ? mine.findIndex((e) => e.s.stage > 3) : -1; const early = cut < 0 ? mine : mine.slice(0, cut); const enough = cut < 0 ? want * 2 : few; const pools = v.pools ?? 6; const from = performance.now();
+    for (let k = 0; k < pools && held < enough && (k < 6 || performance.now() - from < (v.patience ?? Infinity)); k += 1) {
+      const t = Object.create(Deal.prototype); t.v = v; t.lo = 0; t.hi = 0; t.crowd(50000);
+      for (const e of early) if (t.n) t.see(tell(e));
       if (!t.n) continue;
       let q = 0; for (let i = 0; i < t.n; i += 1) q += t.wt[i] ** 2; held += 1 / q; mass += t.mass; got.push(t);
     }
     if (held < 400) return null;
-    const z = this.v.size; const o = { h: new Uint8Array(want * z), cl: new Uint16Array(want), lo: new Int32Array(want), hi: new Int32Array(want) }; let j = 0; let at = 0; const step = mass / want; let u = Math.random() * step;
-    for (const t of got) for (let i = 0; i < t.n; i += 1) { at += t.wt[i] * t.mass; for (; j < want && u < at; j += 1, u += step) { o.h.set(t.h.subarray(i * z, i * z + z), j * z); o.cl[j] = t.cl[i]; o.lo[j] = t.plo[i]; o.hi[j] = t.phi[i]; } }
-    for (; j < want; j += 1) { o.h.copyWithin(j * z, j * z - z, j * z); o.cl[j] = o.cl[j - 1]; o.lo[j] = o.lo[j - 1]; o.hi[j] = o.hi[j - 1]; }
-    return o;
+    /** `n` of them in fair shares. */
+    const pick = (from, z, n) => {
+      const size = v.size; const o = Object.create(Deal.prototype); Object.assign(o, { v, lo: 0, hi: 0, mass: 1, n, h: new Uint8Array(n * size), cl: new Uint16Array(n), plo: new Int32Array(n), phi: new Int32Array(n), wt: new Float64Array(n).fill(1 / n) }); let j = 0; let at = 0; const step = z / n; let u = Math.random() * step;
+      for (const t of from) for (let i = 0; i < t.n; i += 1) { at += t.wt[i] * t.mass; for (; j < n && u < at; j += 1, u += step) { o.h.set(t.h.subarray(i * size, i * size + size), j * size); o.cl[j] = t.cl[i]; o.plo[j] = t.plo[i]; o.phi[j] = t.phi[i]; } }
+      for (; j < n; j += 1) { o.h.copyWithin(j * size, j * size - size, j * size); o.cl[j] = o.cl[j - 1]; o.plo[j] = o.plo[j - 1]; o.phi[j] = o.phi[j - 1]; } return o;
+    };
+    let o = pick(got, mass, cut < 0 ? want : Math.min(few, Math.max(400, Math.floor(held))));
+    if (cut >= 0) {
+      for (const e of mine.slice(cut)) {
+        if (!o.n) return null; const step = tell(e); o.sift((i) => { o.choose(step, o.cl[i], o.plo[i], o.phi[i]); return v.p[e.a]; }); if (!o.n) return null; let q = 0; for (let i = 0; i < o.n; i += 1) q += o.wt[i] ** 2; if (1 / q < 400) return null;
+        if (!(e.s.stage & 1) || !e.a) continue; o.mass = 1; o = pick([o], 1, want); // each hand catches as many different cards as it is wanted times
+        for (let i = 0; i < o.n; i += 1) { v.lo = o.plo[i]; v.hi = o.phi[i]; o.cl[i] = v.redraw(o.h, i * v.size, v.keepFor(e.s.stage, o.cl[i], e.a, o.h, i * v.size), o.cl[i]); o.plo[i] = v.lo; o.phi[i] = v.hi; }
+      }
+      o.mass = 1; o = pick([o], 1, want);
+      // Suits are all alike, and play never goes by which one it is: so a hand taken several times is as likely with its suits changed about, and stands for other cards each time.
+      for (let i = 0; i < want; i += 1) {
+        const by = SUITS[Math.floor(Math.random() * 24)]; const swap = (x) => { let y = 0; for (let k = 0; k < 4; k += 1) y |= (x >> k & 1) << by[k]; return y; }; let lo = 0; let hi = 0;
+        for (let r = 0; r < 13; r += 1) { const x = swap(r < 6 ? o.plo[i] >> 4 * r & 15 : r === 6 ? o.plo[i] >> 24 & 3 | (o.phi[i] & 3) << 2 : o.phi[i] >> 4 * r - 26 & 15); if (r < 6) lo |= x << 4 * r; else if (r === 6) { lo |= (x & 3) << 24; hi |= x >> 2; } else hi |= x << 4 * r - 26; }
+        o.plo[i] = lo; o.phi[i] = hi; for (let k = i * v.size; k < i * v.size + v.size; k += 1) o.h[k] = o.h[k] & ~3 | by[o.h[k] & 3];
+      }
+    }
+    return { h: o.h, cl: o.cl, lo: o.plo, hi: o.phi };
   }
 
   /** What is about to start and could be solved (not if `hasty` says to play that round as stored): 4 for the bets before the last draw, 5 for that draw, 6 for the bets after it, or 0. Only where `deep` asks for it, and 4 and 6 only with a graphics card: without one settle() does the last bets, unless `aside` says that someone else can. */

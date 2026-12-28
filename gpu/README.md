@@ -217,5 +217,13 @@ delete that file and reload to go back to solving as you play. Do not open the f
 stage 4: 12000x120, one run at a time). `now` is the stored play in that round alone, to set beside `file` and `live`; `stored` has the rounds after it too.
 The hands that score are drawn apart from the ones solved. `late.mjs` draws them together, so many are copies, and on the last bets that hides most of the loss.
 
+How many different hands there are to solve from matters as much as how many hands. Where the bets are rarely made only a few hundred of 50,000 dealt hands fit; used again and
+again, they teach the solve the other side's very cards. So with saved spots spread() deals until 16,000 hands fit the bets before those spots (`v.book.few`; at most `v.pools` = 400
+deals or `v.patience` = 1500 ms a seat, but always six), looks up only those (50 us each), gives every copy of a hand its own cards at the last draw, and changes the suits about. Without saved
+spots, as in the other games, it deals six times over as before. Set in worker.js. Full solve, before against after, per 100 hands that get there: bets after the second draw
+3.42 +- 1.90 against 1.93 +- 1.03 (7 hard spots), last draw 0.82 +- 0.59 against -0.02 +- 0.21, last bets 3.82 +- 1.45 against 0.25 +- 0.25, or by way of the solved last draw, as
+is usual, 1.07 +- 1.33 against -0.08 +- 0.51 (that one with 60 deals). `FEWS=16000,40000 POOLS=400,400` in keep-test.mjs: first for the hands solved, then for those that score. Saved files
+made anew that way are no better than the old ones (3.28, 0.92, 2.31 against 3.29, 1.02, 2.54): what they lose is lost in looking up the most alike hands.
+
 Tried and not worth it: more solves of the same spot put together (`SETS`, bets after the second draw, 19 spots). One solve gives up 3.37 per 100 hands that get
 there, four together 3.21, a full solve at the time 2.18; a look-up takes 112 us in place of 41. Playing as the 24 or 48 hands most alike in place of 12 is worse.

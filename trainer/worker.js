@@ -92,7 +92,7 @@ async function load() {
   if (book) solve.book = new Book(solve, await Promise.all(book.rounds.filter((x) => !DEEP || x.stage === 4).map(async (x) => { const [play, worth] = await Promise.all([x.play, ...(DEEP ? [] : [x.worth])].map((name) => whole(`book/${name}`, () => {}))); return [play.buffer, worth?.buffer]; })));
   // Or as spots solved in full beforehand (gpu/keep.mjs), of which each is fetched when a hand comes to it. That is waited for: it takes a few ms from this computer. The others are solved as they come.
   const late = GAME || book || !HOME ? null : await get('data/late/index.json', { cache: 'no-cache' }).then((r) => r.json()).catch(() => null);
-  if (late) { const has = new Set(late); const { Kept } = await import('./kept.js'); solve.book = new Kept(solve, (id) => { if (!has.has(id)) return null; const x = new XMLHttpRequest(); x.open('GET', new URL(`data/late/${id}.bin`, import.meta.url), false); x.responseType = 'arraybuffer'; try { x.send(); } catch { return null; } return x.status === 200 ? new Uint8Array(x.response) : null; }); solve.book.few = 8000; }
+  if (late) { const has = new Set(late); const { Kept } = await import('./kept.js'); solve.book = new Kept(solve, (id) => { if (!has.has(id)) return null; const x = new XMLHttpRequest(); x.open('GET', new URL(`data/late/${id}.bin`, import.meta.url), false); x.responseType = 'arraybuffer'; try { x.send(); } catch { return null; } return x.status === 200 ? new Uint8Array(x.response) : null; }); solve.book.few = 16000; solve.pools = 400; solve.patience = 1500; }
   return solve;
 }
 

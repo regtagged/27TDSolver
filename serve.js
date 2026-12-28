@@ -315,8 +315,11 @@ const server = createServer(async (request, response) => {
 
   // Everything else is a file under public/, and nothing above it.
   const wanted = url.pathname === '/' ? '/index.html' : url.pathname;
-  const path = join(publicDir, normalize(wanted).replace(/^(\.\.[/\\])+/, ''));
-  if (!path.startsWith(publicDir)) {
+  // The look, and what every page does alike, is the trainer's.
+  const shared = ['/ui.css', '/ui.js'].includes(wanted);
+  const path = shared ? resolve(here, `trainer${wanted}`)
+    : join(publicDir, normalize(wanted).replace(/^(\.\.[/\\])+/, ''));
+  if (!shared && !path.startsWith(publicDir)) {
     response.writeHead(403).end('No.');
     return;
   }

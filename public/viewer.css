@@ -1,0 +1,18 @@
+/* What the four viewer pages share, on top of trainer/ui.css. Colours of actions: grey folds, green calls, amber raises, red reraises, purple all-in. */
+:root{--a-fold:#7b828b;--a-call:#40ac68;--a-raise:#d8a03c;--a-threebet:#c9433b;--a-allin:#9b6bef}
+.leaf{white-space:nowrap}#meta{font-size:14px;color:var(--soft)}
+.plain{background:none;padding:0}
+.wrap{overflow-x:auto}.loading{padding:40px;text-align:center;color:var(--soft)}
+.note{font-size:14px;color:var(--soft);margin-top:8px}
+th,td{padding:5px 8px;text-align:right;border-top:1px solid var(--line)}thead th{border:0;white-space:nowrap}th:first-child,td:first-child,.left{text-align:left}
+.swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;background:var(--of)}
+.bar{display:flex;height:14px;border-radius:4px;overflow:hidden;min-width:80px}.bar i{display:block;background:var(--of)}
+
+/* Every seat with what it can do. Each choice leads to where it goes. */
+.seats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
+.seat{background:var(--card);border:1px solid transparent;border-radius:8px;padding:8px}.seat.is-acting{border-color:var(--accent)}.seat[data-node]{cursor:pointer}.seat[data-node]:hover{border-color:var(--line)}
+.who{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:4px;font-size:14px}.who .pos{font-weight:600;min-height:24px;line-height:24px}.who button.pos{background:none;border:0;padding:0;min-width:40px;text-align:left}.bb{font-size:13px;color:var(--soft);font-variant-numeric:tabular-nums}
+.lines{display:grid;gap:4px;font-size:14px}.lines button,.lines span{text-align:left;min-height:30px;padding:2px 8px;border-radius:4px;border-left:3px solid var(--of,transparent);color:var(--soft)}.lines span{line-height:26px}.lines .is-acting,.lines .taken{color:var(--ink)}.lines .taken{font-weight:600;background:var(--raise)}.lines .ahead{background:none}.lines button:hover{color:var(--ink)}
+.open{background:none;border:0;padding:0;min-height:24px;min-width:40px;font-weight:600;text-align:left}.open:hover{color:var(--accent)}.open::before{content:'▸';display:inline-block;width:16px;color:var(--soft);font-weight:400}.open[aria-expanded=true]::before{content:'▾'}.leaf{padding-left:16px}
+tbody tr:hover{background:var(--raise)}
+@media(max-width:560px){header{gap:8px 12px}.pages{gap:12px}th,td{padding:5px 4px}}

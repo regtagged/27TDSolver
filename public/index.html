@@ -2,547 +2,188 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ranked Starting Hands — 2-7 Lowball (Single Draw)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ranked starting hands, 2-7 single draw</title>
+<link rel="stylesheet" href="/ui.css"><link rel="stylesheet" href="/viewer.css">
 <style>
-  :root {
-    color-scheme: dark;
-    --bg: #131316;
-    --panel: #1b1b1f;
-    --line: rgba(255, 255, 255, 0.13);
-    --ink: #eeeef2;
-    --ink-2: #b4b4bd;
-    --ink-3: #81818b;
-    --accent: #5b8ff9;
-    --good: #46b877;
-    --bad: #d4564e;
-    --chip: rgba(255, 255, 255, 0.07);
-    --tossed: #33333a;
-    --pat: #d8d8de;
-    --d1: #6fa8e8;
-    --d2: #5fc088;
-  }
-
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--ink);
-    font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  }
-
-
-  /* One nav on every page, so the three views are one tool rather than three.
-     The current page is marked rather than linked, which is what says where
-     you are without a second glance. */
-  .views-nav { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
-  .views-nav a, .views-nav span {
-    font-size: 12px; padding: 5px 11px; border-radius: 999px; text-decoration: none;
-    border: 1px solid var(--line); color: var(--ink-2); background: var(--raised);
-    white-space: nowrap; margin-left: 0;
-  }
-  .views-nav a:hover { border-color: var(--accent); color: var(--ink); }
-  .views-nav [aria-current="page"] {
-    border-color: var(--accent); color: var(--ink); font-weight: 600;
-    box-shadow: 0 0 0 1px var(--accent) inset;
-  }
-  header {
-    display: flex;
-    align-items: flex-end;
-    gap: 40px;
-    flex-wrap: wrap;
-    padding: 20px 24px 16px;
-    border-bottom: 1px solid var(--line);
-  }
-  .eyebrow {
-    font-size: 11px;
-    letter-spacing: 0.09em;
-    text-transform: uppercase;
-    color: var(--ink-3);
-  }
-  h1 { margin: 2px 0 0; font-size: 21px; letter-spacing: 0.01em; text-transform: uppercase; }
-  .control { display: flex; flex-direction: column; gap: 5px; }
-  .control > .eyebrow { text-align: center; }
-
-  .toggle { display: inline-flex; background: var(--chip); border-radius: 9px; padding: 3px; }
-  .toggle button {
-    border: 0; background: none; color: var(--ink-2); cursor: pointer;
-    font: inherit; font-size: 13px; padding: 5px 14px; border-radius: 7px;
-  }
-  .toggle button[aria-pressed="true"] {
-    background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.14);
-  }
-
-  main {
-    display: grid;
-    grid-template-columns: minmax(360px, 1fr) minmax(320px, 1fr) 280px;
-    gap: 18px;
-    padding: 18px 24px 40px;
-    align-items: start;
-  }
-  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
-
-  .panel {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    overflow: hidden;
-  }
-  .panel h2 {
-    margin: 0; padding: 12px 14px; font-size: 11px; letter-spacing: 0.09em;
-    text-transform: uppercase; color: var(--ink-3); font-weight: 600;
-    border-bottom: 1px solid var(--line);
-  }
-
-  table { width: 100%; border-collapse: collapse; }
-  th, td { padding: 9px 10px; text-align: right; border-bottom: 1px solid var(--line); }
-  th:nth-child(2), td:nth-child(2) { text-align: left; }
-  th {
-    font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase;
-    color: var(--ink-3); font-weight: 600; cursor: pointer; user-select: none;
-    position: sticky; top: 0; background: var(--panel);
-  }
-  th .dir { color: var(--ink); }
-  tbody tr:hover { background: var(--chip); }
-  .num { font-variant-numeric: tabular-nums; }
-  .equity { font-variant-numeric: tabular-nums; }
-
-  /* Four-colour deck: clubs green, diamonds blue, hearts red, spades black.
-     The suit is the tile, so a hand kept all in one suit reads as one block of
-     colour - which is exactly the thing that makes it a different hand. */
-  .hand { display: inline-flex; gap: 3px; }
-  .pip {
-    width: 22px; height: 28px; border-radius: 4px;
-    display: grid; place-items: center;
-    background: var(--suit); color: #fff;
-    font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums;
-  }
-  .pip[data-s="c"] { --suit: #12823f; }
-  .pip[data-s="d"] { --suit: #1565c0; }
-  .pip[data-s="h"] { --suit: #c62828; }
-  .pip[data-s="s"] { --suit: #16161a; }
-  .pip.tossed { background: var(--tossed); color: var(--ink-3); }
-  .draw { font-size: 12px; font-weight: 600; }
-  .draw[data-d="0"] { color: var(--pat); }
-  .draw[data-d="1"] { color: var(--d1); }
-  .draw[data-d="2"] { color: var(--d2); }
-
-  .foot {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 10px; padding: 10px 12px; flex-wrap: wrap;
-  }
-  .pager { display: flex; gap: 4px; align-items: center; }
-  .pager button {
-    min-width: 30px; height: 28px; border-radius: 7px; cursor: pointer;
-    border: 1px solid var(--line); background: var(--panel); color: var(--ink-2); font: inherit;
-  }
-  .pager button[aria-current="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .pager button:disabled { opacity: 0.4; cursor: default; }
-
-  .stat { padding: 14px; display: flex; justify-content: space-between; gap: 18px; }
-  .stat div { min-width: 0; }
-  .stat .k { font-size: 11px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--ink-3); }
-  .stat .v { font-size: 19px; font-variant-numeric: tabular-nums; margin-top: 2px; }
-  .bar { height: 7px; border-radius: 4px; background: var(--chip); overflow: hidden; margin-top: 7px; }
-  .bar i { display: block; height: 100%; background: var(--bad); }
-
-  .field { padding: 12px 14px; border-bottom: 1px solid var(--line); }
-  .field:last-child { border-bottom: 0; }
-  .field label { display: block; font-size: 11px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--ink-3); margin-bottom: 7px; }
-  .field input[type="text"], .field select {
-    width: 100%; padding: 7px 9px; border-radius: 8px; font: inherit;
-    border: 1px solid var(--line); background: var(--bg); color: var(--ink);
-  }
-  .hint { font-size: 11px; color: var(--ink-3); margin-top: 6px; }
-
-  .dual { position: relative; height: 26px; }
-  .dual input {
-    position: absolute; inset: 0; width: 100%; margin: 0; -webkit-appearance: none;
-    appearance: none; background: none; pointer-events: none;
-  }
-  .dual input::-webkit-slider-thumb {
-    -webkit-appearance: none; pointer-events: auto; width: 15px; height: 15px;
-    border-radius: 50%; background: var(--accent); border: 2px solid var(--panel); cursor: grab;
-  }
-  .dual input::-moz-range-thumb {
-    pointer-events: auto; width: 15px; height: 15px; border-radius: 50%;
-    background: var(--accent); border: 2px solid var(--panel); cursor: grab;
-  }
-  .dual .track { position: absolute; top: 11px; left: 0; right: 0; height: 4px; border-radius: 3px; background: var(--chip); }
-  .dual .track i { position: absolute; height: 100%; background: var(--accent); border-radius: 3px; }
-  .ends { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-
-  .note { padding: 12px 14px; font-size: 12px; color: var(--ink-3); }
-  .loading { padding: 40px; text-align: center; color: var(--ink-3); }
+main{grid-template-columns:minmax(0,1fr) 340px}.side{display:grid;gap:16px;min-width:0}
+#count{font-size:14px;margin-bottom:8px;min-height:20px}#table{min-height:560px}th button{background:none;padding:0 4px;margin:0 -4px;min-height:30px;font-size:13px}th[aria-sort] button{color:var(--ink);font-weight:600}th:nth-child(2),td:nth-child(2){text-align:left}
+.hand{display:inline-flex;gap:3px}
+.pip{width:25px;height:29px;border-radius:4px;border:1px solid var(--line);background:var(--face);display:grid;place-content:center;text-align:center;font-weight:700;font-size:14px;line-height:1}.pip small{font-size:11px}.pip.tossed{background:none;color:var(--soft);border:1px dashed var(--soft)}
+.pager{display:flex;gap:4px;align-items:center;justify-content:flex-end;margin-top:12px;font-size:14px}.pager button{min-width:38px;padding:4px}.pager span{min-width:92px;text-align:center}
+.f{display:grid;gap:4px;margin-top:12px;font-size:14px}.f input,.f select{width:100%}.check{margin-top:12px;font-size:14px}#filters button{display:block;margin-top:16px}
+.dual{position:relative;height:26px}.dual input{position:absolute;inset:0;margin:0;padding:0;border:0;min-height:0;height:26px;-webkit-appearance:none;appearance:none;background:none;pointer-events:none}
+.dual input::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;width:18px;height:18px;border-radius:50%;background:var(--accent);cursor:grab}
+.dual input::-moz-range-thumb{pointer-events:auto;width:18px;height:18px;border:0;border-radius:50%;background:var(--accent);cursor:grab}
+.dual .track{position:absolute;top:11px;left:0;right:0;height:4px;border-radius:4px;background:var(--raise)}.dual .track i{position:absolute;height:100%;background:var(--accent)}
+.row{font-variant-numeric:tabular-nums}#chart svg{display:block;width:100%;height:auto;margin-top:8px}#chart text{fill:var(--soft);font-size:11px}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:560px){th,td{padding:4px 2px}.pip{width:23px}}
 </style>
+<script>try { document.documentElement.dataset.theme = localStorage.getItem('td27-theme') || 'dark'; } catch { document.documentElement.dataset.theme = 'dark'; }</script>
 </head>
 <body>
-
-<header>
-  <div>
-    <div class="eyebrow">Ranked starting hands</div>
-    <h1>2-7 Lowball (Single Draw)</h1>
-  </div>
-  <div class="control">
-    <div class="eyebrow">Action</div>
-    <div class="toggle" id="action">
-      <button data-v="hu" aria-pressed="true">Heads-Up</button>
-      <button data-v="three" aria-pressed="false">3-Way</button>
-    </div>
-  </div>
-  <div class="control">
-    <div class="eyebrow">Cards shown</div>
-    <div class="toggle" id="shown">
-      <button data-v="keep" aria-pressed="true">Keep / toss</button>
-      <button data-v="all" aria-pressed="false">Plain</button>
-    </div>
-  </div>
-  <nav class="views-nav">
-    <span aria-current="page">Ranked hands</span>
-    <a href="/strategy.html">2-7 pre-draw</a>
-    <a href="/pushfold.html">Hold'em push-fold</a>
-  <a href="/badugi.html">Badugi</a>
-  </nav>
-</header>
-
 <main>
-  <section class="panel">
-    <h2>Hands</h2>
-    <div id="table"><div class="loading">Loading…</div></div>
-    <div class="foot">
-      <span class="num" id="count">—</span>
-      <div class="pager" id="pager"></div>
-    </div>
+<header>
+  <nav class="pages" aria-label="Pages"><h1>Hands</h1><a href="/strategy.html">2-7 pre-draw</a><a href="/pushfold.html">Push-fold</a><a href="/badugi.html">Badugi</a></nav>
+  <label>Against <select id="action"><option value="hu">One player</option><option value="three">Two players</option></select></label>
+  <button id="theme"></button>
+</header>
+<section aria-label="Hands">
+  <p id="count" role="status">Loading…</p>
+  <div class="wrap" id="table"></div>
+  <div class="pager" id="pager"></div>
+</section>
+<div class="side">
+  <section aria-labelledby="filterTitle" id="filters"><h2 id="filterTitle">Filters</h2>
+    <div class="f" role="group" aria-labelledby="rangeName"><span class="row"><span id="rangeName">Range (0% is the best hand)</span><span id="rangeText"></span></span>
+      <div class="dual"><div class="track"><i id="trackFill"></i></div><input type="range" id="lo" min="0" max="100" step="1" value="0" aria-label="From"><input type="range" id="hi" min="0" max="100" step="1" value="100" aria-label="To"></div></div>
+    <label class="f">Cards in hand<input type="text" id="contains" placeholder="7 5 4" autocomplete="off" spellcheck="false"></label>
+    <label class="f">Cards drawn<select id="drawn"><option value="">Any</option><option value="0">Pat</option><option value="1">One</option><option value="2">Two</option><option value="3">Three</option><option value="4">Four</option><option value="5">Five</option></select></label>
+    <label class="f">Highest card kept<select id="drawsTo"><option value="">Any</option></select></label>
+    <label class="f">Straight draw<select id="straight"><option value="">Any</option><option value="none">Cannot make a straight</option><option value="some">Can make a straight</option></select></label>
+    <label class="check"><input type="checkbox" id="fade" checked> Fade cards thrown away</label>
+    <button id="clear">Clear filters</button>
   </section>
-
-  <section>
-    <div class="panel">
-      <h2>Range equity</h2>
-      <div id="chart"></div>
-    </div>
-    <div class="panel" style="margin-top:18px">
-      <div class="stat">
-        <div>
-          <div class="k">Combos in range</div>
-          <div class="v num" id="combos">—</div>
-          <div class="hint" id="combosPct">—</div>
-        </div>
-        <div style="flex:1">
-          <div class="k">Range equity</div>
-          <div class="v" id="rangeEq" style="color:var(--bad)">—</div>
-          <div class="bar"><i id="rangeBar" style="width:0%"></i></div>
-        </div>
-      </div>
-      <div class="note" id="built">—</div>
-    </div>
-  </section>
-
-  <section class="panel">
-    <h2 id="filterTitle">Filter range: 100%</h2>
-    <div class="field">
-      <div class="dual">
-        <div class="track"><i id="trackFill"></i></div>
-        <input type="range" id="lo" min="0" max="100" step="1" value="0">
-        <input type="range" id="hi" min="0" max="100" step="1" value="100">
-      </div>
-      <div class="ends"><span id="loLabel">0%</span><span id="hiLabel">100%</span></div>
-      <div class="hint">By rank: 0% is the nuts.</div>
-    </div>
-    <div class="field">
-      <label for="contains">Cards in hand</label>
-      <input type="text" id="contains" placeholder="e.g. 7 5 4, or 75">
-      <div class="hint">Ranks the hand must contain.</div>
-    </div>
-    <div class="field">
-      <label for="drawn">Cards drawn</label>
-      <select id="drawn">
-        <option value="">Any</option>
-        <option value="0">Pat</option>
-        <option value="1">One</option>
-        <option value="2">Two</option>
-        <option value="3">Three</option>
-        <option value="4">Four</option>
-        <option value="5">Five</option>
-      </select>
-    </div>
-    <div class="field">
-      <label for="drawsTo">Draw strategy</label>
-      <select id="drawsTo"><option value="">Any</option></select>
-      <div class="hint">What the kept cards are drawing to.</div>
-    </div>
-    <div class="field">
-      <label for="straight">Straight draw</label>
-      <select id="straight">
-        <option value="">Any</option>
-        <option value="none">No straight outs</option>
-        <option value="some">Can make a straight</option>
-      </select>
-      <div class="hint">Straights count against you here.</div>
-    </div>
-  </section>
+  <section aria-labelledby="chartTitle"><h2 id="chartTitle">Equity, best hand to worst</h2><div id="chart"></div></section>
+</div>
 </main>
-
+<script src="/ui.js"></script>
 <script type="module">
-const RANKS = '23456789TJQKA';
-const PER_PAGE = 12;
+const RANKS = '23456789TJQKA', SUIT = { s: '♠', h: '♥', d: '♦', c: '♣' }, SUIT_NAME = { c: 'clubs', d: 'diamonds', h: 'hearts', s: 'spades' };
+const PER_PAGE = 15;
+const COLUMNS = [['cum', 'Top', 1], ['rank', 'Hand', 1], ['eq', 'Equity', -1], ['combos', 'Combos', -1], ['draw', 'Draw', 1]];
 
-const state = {
-  data: null,
-  action: 'hu',
-  shown: 'keep',
-  sort: { key: 'cum', dir: 1 },
-  page: 0,
-  lo: 0,
-  hi: 100,
-  contains: '',
-  drawn: '',
-  drawsTo: '',
-  straight: '',
-};
-
+// Every filter, with the value that says nothing. What is set is kept in the address.
+const FILTERS = { lo: '0', hi: '100', contains: '', drawn: '', drawsTo: '', straight: '' };
+let data = null, sort = { key: 'cum', dir: 1 }, page = 0;
 const $ = (id) => document.getElementById(id);
 const pct = (v, d = 1) => `${(v * 100).toFixed(d)}%`;
+const equityOf = (row) => ($('action').value === 'hu' ? row.hu : row.three);
+UI.theme($('theme'));
 
-function equityOf(row) { return state.action === 'hu' ? row.hu : row.three; }
-
-const SUIT_NAME = { c: 'clubs', d: 'diamonds', h: 'hearts', s: 'spades' };
-
-/** One card as a coloured tile, faded when the draw throws it away. */
-function pip(card, kept, fade) {
-  const rank = card.slice(0, -1);
-  const suit = card.slice(-1);
-  const tossed = fade && !kept;
-  return `<span class="pip${tossed ? ' tossed' : ''}" data-s="${suit}"`
-    + ` title="${rank} of ${SUIT_NAME[suit]}${tossed ? ', discarded' : ''}">${rank}</span>`;
+/** One card, faded when the draw throws it away. */
+function pip(card, kept) {
+  const rank = card.slice(0, -1), suit = card.slice(-1), tossed = $('fade').checked && !kept;
+  return `<span class="pip s${'shdc'.indexOf(suit)}${tossed ? ' tossed' : ''}" role="img" aria-label="${rank} of ${SUIT_NAME[suit]}${kept ? '' : ', thrown away'}">${rank}<small>${SUIT[suit]}</small></span>`;
 }
 
 function filtered() {
-  const rows = state.data.rows;
-  const lo = state.lo / 100;
-  const hi = state.hi / 100;
-  const wanted = state.contains.toUpperCase().replace(/[^2-9TJQKA]/g, '').split('');
-
-  return rows.filter((row) => {
+  const lo = $('lo').value / 100, hi = $('hi').value / 100, drawn = $('drawn').value, straight = $('straight').value, top = $('drawsTo').value;
+  const wanted = $('contains').value.toUpperCase().replace(/[^2-9TJQKA]/g, '').split('');
+  return data.rows.filter((row) => {
     if (row.cum < lo || row.cum > hi) return false;
-    if (state.drawn !== '' && row.draw !== Number(state.drawn)) return false;
-    if (state.straight === 'none' && row.straightOuts > 0) return false;
-    if (state.straight === 'some' && row.straightOuts === 0) return false;
-    if (state.drawsTo && (row.keep ?? '(pat)').slice(0, 1) !== state.drawsTo) return false;
-    if (wanted.length) {
-      const pool = row.hand.replace(/s$/, '').split('');
-      for (const ch of wanted) {
-        const at = pool.indexOf(ch);
-        if (at < 0) return false;
-        pool.splice(at, 1);
-      }
+    if (drawn !== '' && row.draw !== Number(drawn)) return false;
+    if (straight === 'none' && row.straightOuts > 0) return false;
+    if (straight === 'some' && row.straightOuts === 0) return false;
+    if (top && (row.keep ?? '(pat)').slice(0, 1) !== top) return false;
+    const pool = row.hand.replace(/s$/, '').split('');
+    for (const ch of wanted) {
+      const at = pool.indexOf(ch);
+      if (at < 0) return false;
+      pool.splice(at, 1);
     }
     return true;
   });
 }
 
 function sorted(rows) {
-  const { key, dir } = state.sort;
-  const value = (row) => (key === 'eq' ? equityOf(row) : key === 'cum' ? row.cum
-    : key === 'combos' ? row.combos : key === 'draw' ? row.draw : row.rank);
+  const { key, dir } = sort;
+  const value = (row) => (key === 'eq' ? equityOf(row) : row[key]);
   return [...rows].sort((a, b) => (value(a) - value(b)) * dir || a.rank - b.rank);
 }
 
 function renderTable(rows) {
   const pages = Math.max(1, Math.ceil(rows.length / PER_PAGE));
-  state.page = Math.min(state.page, pages - 1);
-  const page = rows.slice(state.page * PER_PAGE, (state.page + 1) * PER_PAGE);
-  const arrow = (key) => state.sort.key === key
-    ? `<span class="dir">${state.sort.dir === 1 ? '↑' : '↓'}</span>` : '<span>⇅</span>';
+  page = Math.min(page, pages - 1);
+  const head = COLUMNS.map(([key, name]) => `<th scope="col"${sort.key === key ? ` aria-sort="${sort.dir > 0 ? 'ascending' : 'descending'}"` : ''}>`
+    + `<button data-k="${key}">${name}${sort.key === key ? (sort.dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`).join('');
+  const body = rows.slice(page * PER_PAGE, (page + 1) * PER_PAGE).map((row) => `<tr>
+      <td class="soft">${pct(row.cum)}</td>
+      <td><span class="hand">${row.cards.map((card, i) => pip(card, row.kept[i])).join('')}</span></td>
+      <td>${pct(equityOf(row))}</td><td>${row.combos.toLocaleString()}</td><td>${row.drawLabel}</td></tr>`).join('');
+  $('table').innerHTML = `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
 
-  const head = `<tr>
-    <th data-k="cum">% ${arrow('cum')}</th>
-    <th data-k="rank">Hand ${arrow('rank')}</th>
-    <th data-k="eq">Equity ${arrow('eq')}</th>
-    <th data-k="combos">Combos ${arrow('combos')}</th>
-    <th data-k="draw">Draw ${arrow('draw')}</th>
-  </tr>`;
-
-  const body = page.map((row) => {
-    const fade = state.shown === 'keep';
-    const pips = row.cards.map((card, i) => pip(card, row.kept[i], fade)).join('');
-    const eq = equityOf(row);
-    const colour = eq >= 0.6 ? 'var(--good)' : eq >= 0.35 ? 'var(--ink-2)' : 'var(--bad)';
-    const label = row.drawLabel;
-    return `<tr>
-      <td class="num">${pct(row.cum, 1)}</td>
-      <td><span class="hand">${pips}</span></td>
-      <td class="equity" style="color:${colour}">${pct(eq, 1)}</td>
-      <td class="num">${row.combos.toLocaleString()}</td>
-      <td class="draw" data-d="${row.draw}">${label}</td>
-    </tr>`;
-  }).join('');
-
-  $('table').innerHTML = `<table><thead>${head}</thead><tbody>${body}</tbody></table>`;
-  for (const th of $('table').querySelectorAll('th')) {
-    th.onclick = () => {
-      const key = th.dataset.k;
-      state.sort = state.sort.key === key
-        ? { key, dir: -state.sort.dir }
-        : { key, dir: key === 'cum' || key === 'rank' ? 1 : -1 };
-      state.page = 0;
-      render();
-    };
-  }
-
-  $('count').textContent = `${rows.length.toLocaleString()} of ${state.data.rows.length.toLocaleString()} hands`;
-  renderPager(pages);
+  const combos = rows.reduce((s, r) => s + r.combos, 0), all = rows.length === data.rows.length;
+  $('count').textContent = !rows.length ? 'No hand fits these filters.' : `${rows.length.toLocaleString()} hands${all ? ' in 2-7 single draw'
+    : `, ${combos.toLocaleString()} combos (${pct(combos / data.totalCombos, 2)}), average equity ${pct(rows.reduce((s, r) => s + r.combos * equityOf(r), 0) / combos)}`}`;
+  const go = (to, text, label) => `<button data-p="${to}" aria-label="${label}"${to < 0 || to >= pages || to === page ? ' disabled' : ''}>${text}</button>`;
+  $('pager').hidden = pages === 1;
+  $('pager').innerHTML = go(0, '«', 'First page') + go(page - 1, '‹', 'Page before') + `<span>${page + 1} of ${pages.toLocaleString()}</span>` + go(page + 1, '›', 'Next page') + go(pages - 1, '»', 'Last page');
 }
+$('table').onclick = (e) => {
+  const key = e.target.closest('button')?.dataset.k; if (!key) return;
+  sort = { key, dir: sort.key === key ? -sort.dir : COLUMNS.find((x) => x[0] === key)[2] }; page = 0; render();
+  $('table').querySelector(`[data-k=${key}]`).focus();
+};
+$('pager').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b) return; const label = b.getAttribute('aria-label');
+  page = Number(b.dataset.p); render(); [...$('pager').querySelectorAll('button')].find((x) => x.getAttribute('aria-label') === label && !x.disabled)?.focus();
+};
 
-function renderPager(pages) {
-  const near = [];
-  for (let p = 0; p < pages; p += 1) {
-    if (p < 2 || p > pages - 2 || Math.abs(p - state.page) <= 1) near.push(p);
-    else if (near.at(-1) !== '…') near.push('…');
-  }
-  $('pager').innerHTML = `<button data-p="${state.page - 1}" ${state.page === 0 ? 'disabled' : ''}>‹</button>`
-    + near.map((p) => p === '…' ? '<button disabled>…</button>'
-      : `<button data-p="${p}" aria-current="${p === state.page}">${p + 1}</button>`).join('')
-    + `<button data-p="${state.page + 1}" ${state.page >= pages - 1 ? 'disabled' : ''}>›</button>`;
-  for (const button of $('pager').querySelectorAll('button[data-p]')) {
-    button.onclick = () => { state.page = Number(button.dataset.p); render(); };
-  }
-}
-
-let curveCache = null;
-
+let curve = null;
 /**
- * Where each hand sits along the whole deck, strongest first.
- *
- * Recomputed when the opponent count changes, because three-way reorders the
- * ranking - a hand that wins a coin flip heads-up is not necessarily the same
- * hand three-handed.
+ * Where each hand sits along the whole deck, strongest first. Made again when
+ * the number of opponents changes, because three-way reorders the ranking.
  */
 function positions() {
-  if (curveCache && curveCache.action === state.action) return curveCache.at;
-  const ordered = [...state.data.rows]
-    .sort((a, b) => equityOf(b) - equityOf(a) || a.rank - b.rank);
+  const action = $('action').value;
+  if (curve?.action === action) return curve;
+  const ordered = [...data.rows].sort((a, b) => equityOf(b) - equityOf(a) || a.rank - b.rank);
   const at = new Map();
   let running = 0;
   for (const row of ordered) {
     running += row.combos;
-    at.set(row, running / state.data.totalCombos);
+    at.set(row, running / data.totalCombos);
   }
-  curveCache = { action: state.action, at, ordered };
-  return at;
+  curve = { action, at, ordered }; return curve;
 }
 
 function renderChart(rows) {
-  const w = 420;
-  const h = 250;
-  const pad = { l: 42, r: 12, t: 12, b: 28 };
-  const at = positions();
-  const { ordered } = curveCache;
-
-  const X = (cum) => pad.l + cum * (w - pad.l - pad.r);
-  const Y = (eq) => pad.t + (1 - eq) * (h - pad.t - pad.b);
-
-  // The curve is always the whole deck; the filter is shown on top of it, so a
-  // selection of two hands still reads against everything else.
+  const { at, ordered } = positions();
+  const X = (cum) => 34 + cum * 278, Y = (eq) => 8 + (1 - eq) * 168, steps = [0, 0.25, 0.5, 0.75, 1];
+  // The line is always the whole deck; what the filters leave is marked on it,
+  // so that two hands still read against everything else.
   const points = ordered.map((row) => `${X(at.get(row)).toFixed(1)},${Y(equityOf(row)).toFixed(1)}`);
-
-  let overlay = '';
-  if (rows.length && rows.length <= 300) {
-    overlay = rows.map((row) => `<circle cx="${X(at.get(row)).toFixed(1)}" `
-      + `cy="${Y(equityOf(row)).toFixed(1)}" r="3.5" fill="#e8833a"/>`).join('');
-  } else if (rows.length) {
-    const xs = rows.map((row) => X(at.get(row)));
-    const lo = Math.min(...xs);
-    overlay = `<rect x="${lo.toFixed(1)}" y="${pad.t}" width="${(Math.max(...xs) - lo).toFixed(1)}" `
-      + `height="${h - pad.t - pad.b}" fill="#e8833a" opacity="0.14"/>`;
-  }
-
-  const grid = [0, 0.2, 0.4, 0.6, 0.8, 1].map((v) => {
-    const y = pad.t + (1 - v) * (h - pad.t - pad.b);
-    return `<line x1="${pad.l}" x2="${w - pad.r}" y1="${y}" y2="${y}" stroke="var(--line)" stroke-dasharray="3 4"/>
-      <text x="${pad.l - 8}" y="${y + 4}" text-anchor="end" font-size="10" fill="var(--ink-3)">${v * 100}%</text>`;
-  }).join('');
-
-  const ticks = [0, 20, 40, 60, 80, 100].map((v) => {
-    const x = pad.l + (v / 100) * (w - pad.l - pad.r);
-    return `<text x="${x}" y="${h - 8}" text-anchor="middle" font-size="10" fill="var(--ink-3)">${v}</text>`;
-  }).join('');
-
-  $('chart').innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block">
-    ${grid}${ticks}
-    <polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${points.join(' ')}"/>
-    ${overlay}
-  </svg>`;
-}
-
-function renderSummary(rows) {
-  const combos = rows.reduce((s, r) => s + r.combos, 0);
-  const weighted = rows.reduce((s, r) => s + r.combos * equityOf(r), 0);
-  const eq = combos ? weighted / combos : 0;
-  $('combos').textContent = combos.toLocaleString();
-  $('combosPct').textContent = `${pct(combos / state.data.totalCombos, 2)} of the deck`;
-  $('rangeEq').textContent = pct(eq, 2);
-  $('rangeBar').style.width = `${(eq * 100).toFixed(1)}%`;
+  const marks = rows.length <= 300 ? rows.map((row) => `<circle cx="${X(at.get(row)).toFixed(1)}" cy="${Y(equityOf(row)).toFixed(1)}" r="4" fill="var(--dot)" stroke="var(--card)" stroke-width="1.5"/>`).join('') : '';
+  $('chart').innerHTML = `<svg viewBox="0 0 320 200" role="img" aria-label="From ${pct(equityOf(ordered[0]))} for the best hand down to ${pct(equityOf(ordered.at(-1)))}">`
+    + steps.map((v) => `<line x1="34" x2="312" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="28" y="${Y(v) + 4}" text-anchor="end">${v * 100}%</text>`
+      + `<text x="${X(v)}" y="194" text-anchor="${v ? v === 1 ? 'end' : 'middle' : 'start'}">${v * 100}%</text>`).join('')
+    + `<polyline fill="none" stroke="var(--accent)" stroke-width="2" points="${points.join(' ')}"/>${marks}</svg>`;
 }
 
 function render() {
-  const rows = sorted(filtered());
+  const rows = sorted(filtered()), lo = $('lo').value, hi = $('hi').value;
   renderTable(rows);
   renderChart(rows);
-  renderSummary(rows);
-  $('filterTitle').textContent = `Filter range: ${state.hi - state.lo}%`;
-  $('loLabel').textContent = `${state.lo}%`;
-  $('hiLabel').textContent = `${state.hi}%`;
-  $('trackFill').style.left = `${state.lo}%`;
-  $('trackFill').style.width = `${state.hi - state.lo}%`;
+  $('rangeText').textContent = `${lo}% to ${hi}%`;
+  $('trackFill').style.left = `${lo}%`;
+  $('trackFill').style.width = `${hi - lo}%`;
+  $('clear').disabled = Object.entries(FILTERS).every(([id, none]) => $(id).value === none);
+  UI.keep({ against: $('action').value === 'hu' ? '' : $('action').value, ...Object.fromEntries(Object.entries(FILTERS).map(([id, none]) => [id, $(id).value === none ? '' : $(id).value])),
+    sort: sort.key === 'cum' && sort.dir > 0 ? '' : `${sort.dir < 0 ? '-' : ''}${sort.key}`, page: page ? page + 1 : '' });
 }
 
-function bindToggle(id, key) {
-  $(id).onclick = (event) => {
-    const button = event.target.closest('button');
-    if (!button) return;
-    state[key] = button.dataset.v;
-    for (const other of $(id).querySelectorAll('button')) {
-      other.setAttribute('aria-pressed', String(other === button));
-    }
-    render();
+try {
+  data = await fetch('/api/ranked').then((r) => r.json());
+  // The highest card hands keep, from the data itself.
+  const tops = [...new Set(data.rows.map((r) => r.keep?.slice(0, 1)).filter(Boolean))].sort((a, b) => RANKS.indexOf(a) - RANKS.indexOf(b));
+  $('drawsTo').append(...tops.map((ch) => new Option(ch, ch)));
+
+  // What the address asks for, once the choices are there.
+  const asked = UI.read() ?? {};
+  for (const id of ['action', ...Object.keys(FILTERS)]) { const v = asked[id === 'action' ? 'against' : id]; if (v !== undefined) $(id).value = v; if ($(id).selectedIndex === -1) $(id).selectedIndex = 0; }
+  const [, down, key] = /^(-?)(\w+)$/.exec(asked.sort ?? '') ?? []; if (COLUMNS.some((x) => x[0] === key)) sort = { key, dir: down ? -1 : 1 };
+  page = Math.max(0, Number(asked.page) - 1 || 0);
+
+  for (const id of ['action', 'fade', ...Object.keys(FILTERS)]) $(id).oninput = () => {
+    if (id === 'lo' && Number($('lo').value) > Number($('hi').value)) $('lo').value = $('hi').value;
+    if (id === 'hi' && Number($('hi').value) < Number($('lo').value)) $('hi').value = $('lo').value;
+    if (id !== 'fade') page = 0; render();
   };
-}
-
-function bind() {
-  bindToggle('action', 'action');
-  bindToggle('shown', 'shown');
-
-  $('lo').oninput = () => {
-    state.lo = Math.min(Number($('lo').value), state.hi);
-    $('lo').value = state.lo;
-    state.page = 0;
-    render();
-  };
-  $('hi').oninput = () => {
-    state.hi = Math.max(Number($('hi').value), state.lo);
-    $('hi').value = state.hi;
-    state.page = 0;
-    render();
-  };
-  for (const [id, key] of [['contains', 'contains'], ['drawn', 'drawn'], ['drawsTo', 'drawsTo'], ['straight', 'straight']]) {
-    $(id).oninput = () => { state[key] = $(id).value; state.page = 0; render(); };
-  }
-}
-
-const response = await fetch('/api/ranked');
-state.data = await response.json();
-
-// What hands draw to, highest kept card first, built from the data itself.
-const tops = [...new Set(state.data.rows.map((r) => r.keep?.slice(0, 1)).filter(Boolean))]
-  .sort((a, b) => RANKS.indexOf(a) - RANKS.indexOf(b));
-$('drawsTo').innerHTML = '<option value="">Any</option>'
-  + tops.map((ch) => `<option value="${ch}">Drawing to a ${ch}</option>`).join('');
-
-$('built').textContent = `${state.data.rows.length.toLocaleString()} hands · `
-  + `${state.data.trials.toLocaleString()} trials each · built ${new Date(state.data.built).toLocaleString()}`;
-
-bind();
-render();
+  $('clear').onclick = () => { for (const [id, none] of Object.entries(FILTERS)) $(id).value = none; page = 0; render(); $('contains').focus(); };
+  render();
+} catch { $('count').textContent = 'The hands could not be loaded. Check that the viewer is running, then reload.'; }
 </script>
 </body>
 </html>

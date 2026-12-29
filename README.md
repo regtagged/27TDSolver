@@ -21,6 +21,18 @@ play: what is settled, what is known to be wrong, and what is worth doing next.
 
 No build step and no dependencies. Node 18+ is the only requirement.
 
+## The draw game trainer
+
+2-7 triple draw, badugi, A-5, badeucey and badacey, each heads-up and three-handed. The solves come packed in `solves-packed`; unpack them once:
+
+```bash
+npm run solves
+npm run trainer
+```
+
+The first takes about a quarter of an hour and 27 GB of disk for all ten games; `npm run solves -- three-badugi` does only one. Then open http://localhost:5280.
+Close other programs' windows if memory is short: it unpacks as many files at once as there is room for.
+
 ## Running it
 
 Build the hand table once (about two minutes):

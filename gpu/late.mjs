@@ -2,7 +2,7 @@
  * What the trainer's late rounds give up on real cards, for every game, solved just as the trainer solves them.
  * Runs on a computer with an NVIDIA card (gpu/card.mjs):
  *   node gpu/late.mjs solves/web seven 4 seconds [seed] [setting ...]
- * game: seven, ace-five, badeucey, badacey, badugi, three-seven or three-badugi. stage: 4 the bets after the second draw and all after, 5 the last draw, 6 the last bets.
+ * game: seven, ace-five, badeucey, badacey, badugi, or three- and one of those. stage: 4 the bets after the second draw and all after, 5 the last draw, 6 the last bets.
  * setting: hands x passes, 24000x60 say; 24000x60e5 counts hand against hand every fifth pass (from stage 4 only if asked for), against all of the other side or, 24000x60e15s2048, about 2,048 of its hands in each cell (r20: each sample a fifth of what is kept; k5p2: betting lines under 5 in 1,000 only every second pass). Spots come from self-play. The attacker knows every card it has held: it picks its play by
  * what that wins against one sample of the other side and is paid against another, so the figures are floors.
  */

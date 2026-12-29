@@ -1,8 +1,10 @@
 // Attacks a solve by limit.cu on real cards from the first draw on, heads-up or 3-handed, as badugi-attack.cpp does.
 //   g++ -O3 -march=native -std=c++17 -pthread -o attack-badugi limit-attack.cpp
 //   g++ -O3 -march=native -std=c++17 -pthread -DSEVEN [-DVERSIONS=2] -o attack-seven limit-attack.cpp
+//   g++ -O3 -march=native -std=c++17 -pthread -DFIVE -o attack-five limit-attack.cpp      A-5, badeucey and badacey
 //   ./attack-badugi solve.bin hands [seed] [threads] [deals]
 //   ./attack-seven solve.bin hands [seed] [threads] [deals] abs.bin runs/final1.bin
+//   ./attack-five solve.bin hands [seed] [threads] [deals] abs-badeucey.bin [fold-badeucey.bin]
 // The attacker knows every card it has held and may throw any cards. UNTIL=4 in the environment keeps it to the
 // strategy from the bets after the second draw on. A better attacker might win more: this is a floor, not a ceiling.
 #ifdef SEVEN
@@ -10,21 +12,32 @@
 #include "limit-file.h"
 static LimitFile LF;
 #define GAME seven
+#elif defined(FIVE)
+#include "cards.h"
+#include "limit-file.h"
+static LimitFile LF;
+#define GAME cards
 #else
 #include "badugi.h"
 #define GAME ace
 #endif
 #include "limit-tree.h"
-#ifdef SEVEN
-namespace seven {
+#if defined(SEVEN) || defined(FIVE)
+namespace GAME {
 struct Option { int a, mask; double p; };
 static void throwCards(Hand &h, int keep, u64 dead, Rng &r) { for (int i = 0; i < CARDS; i++) if (!(keep >> i & 1)) h.c[i] = fresh(h.gone, dead, r); classify(h); }
 #else
 namespace ace {
 #endif
 static Before B; static std::vector<int> group; enum { ALL = (1 << CARDS) - 1 };
+// The group of a hand in the last round, and what one hand wins from another of the pot: 1, 0 or -1, or half that.
+#ifdef FIVE
+static int endOf(const Hand &h) { return SPLIT ? lastOf[h.fine] : group[h.cls]; } static double beats(const Hand &a, const Hand &b) { return wins(a.fine, b.fine); }
+#else
+static int endOf(const Hand &h) { return group[h.cls]; } static double beats(const Hand &a, const Hand &b) { return (a.cls < b.cls) - (a.cls > b.cls); }
+#endif
 // s.pre is the pot here, s.c what each has in, half of what others left there included.
-static void say(const Pub &s, int st, int node, const Hand &h, float *p) { if (st == 1) LF.first(s.pre, node - 1, h.cls, p); else LF.later(s.pre, s.d1, s.r1, s.d2, s.r2, s.d3, st, node, st == 6 ? group[h.cls] : wide(h, st >> 1), p); }
+static void say(const Pub &s, int st, int node, const Hand &h, float *p) { if (st == 1) LF.first(s.pre, node - 1, h.cls, p); else LF.later(s.pre, s.d1, s.r1, s.d2, s.r2, s.d3, st, node, st == 6 ? endOf(h) : wide(h, st >> 1), p); }
 static void line(Pub &s, int st, int l) { s.c += POST.linePay[l] * (st >= 4 ? 2 : 1); if (st == 2) s.r1 = l; else if (st == 4) s.r2 = l; }
 static int allowed(int nd) { int m = 0; for (int a = 0; a < 3; a++) m |= (POST.next[nd][a] != -99) << a; return m; }
 static double play(Pub s, int st, int nd, Hand *h, int me, const Option &o, int d0, Rng r) {
@@ -33,14 +46,14 @@ static double play(Pub s, int st, int nd, Hand *h, int me, const Option &o, int 
     if (st & 1) { int d[2]; bool forced = false; for (int q = 0; q < 2; q++) { if (first && !q && nd) { d[0] = d0; continue; } if (first && q == me) { d[q] = o.a; forced = true; first = false; continue; } say(s, st, q ? 1 + d[0] : 0, h[q], p); d[q] = pick(p, DA, r.uni()); }
       for (int q = 0; q < 2; q++) if (forced && q == me) { if (o.a) throwCards(h[q], o.mask, h[1 - q].gone, r); } else drawAt(h[q], st >> 1, d[q], h[1 - q].gone, r); setDraws(s, st >> 1, d[0], d[1]); nd = 0; first = false; continue; }
     const float m = st >= 4 ? 2 : 1; for (;;) { int q = POST.who[nd], c; if (first) { c = o.a; first = false; } else { say(s, st, nd, h[q], p); c = pick(p, 3, r.uni()); } int nx = POST.next[nd][c]; if (nx >= 0) { nd = nx; continue; }
-      if (nx == -1) return (q == me ? -1 : 1) * (s.c + m * POST.foldPay[nd]); if (st == 6) { int u = h[me].cls, v = h[1 - me].cls; return (u == v ? 0 : u < v ? 1 : -1) * (s.c + m * POST.linePay[-nx - 2]); } line(s, st, -nx - 2); break; } nd = 0; }
+      if (nx == -1) return (q == me ? -1 : 1) * (s.c + m * POST.foldPay[nd]); if (st == 6) return beats(h[me], h[1 - me]) * (s.c + m * POST.linePay[-nx - 2]); line(s, st, -nx - 2); break; } nd = 0; }
   return 0; }
 struct Crowd { std::vector<Hand> h, t; std::vector<double> w; };
 static void settle(Crowd &c, Rng &r) {   // evens the weights out once few hands carry most of them
   const int n = c.h.size(); double z = 0, z2 = 0; for (double x : c.w) z += x, z2 += x * x; if (!(z > 0)) { std::fill(c.w.begin(), c.w.end(), 0); return; } if (z * z / z2 > n / 2.) return;
   c.t.resize(n); double step = z / n, u = r.uni() * step, at = 0; int j = 0; for (int i = 0; i < n; i++) { while (j < n - 1 && at + c.w[j] <= u) at += c.w[j++]; c.t[i] = c.h[j]; u += step; } c.h.swap(c.t); std::fill(c.w.begin(), c.w.end(), 1); }
 static int run(int argc, char **argv) {
-  if (!LF.load(argv[1]) || LF.N1 != N1 || LF.BINS != BINS || LF.DA != DA || LF.last.back() + 1 != LF.N6) { fprintf(stderr, "%s is another game\n", argv[1]); return 1; } group = LF.last; B.start(LF.P); if ((int)B.n.size() != LF.nodes) return 1; const int P = LF.P;
+  if (!LF.load(argv[1]) || LF.N1 != N1 || LF.BINS != BINS || LF.DA != DA || (LF.last.back() + 1 != LF.N6)) { fprintf(stderr, "%s is another game\n", argv[1]); return 1; } group = LF.last; B.start(LF.P); if ((int)B.n.size() != LF.nodes) return 1; const int P = LF.P;
   const u64 N = atoll(argv[2]), seed = argc > 3 ? atoll(argv[3]) : 1; const int T = argc > 4 ? atoi(argv[4]) : 20, DEALS = argc > 5 && atoi(argv[5]) ? atoi(argv[5]) : 8192, SIZE = 12000;
   struct Tally { double n[2] = { 0, 0 }, g[2] = { 0, 0 }, g2[2] = { 0, 0 }, won[2] = { 0, 0 }, won2[2] = { 0, 0 }, by[2][7] = { { 0 } }, left[7] = { 0 }, seen[7] = { 0 }, odd = 0, lost = 0, r[2] = { 0, 0 }, r2[2] = { 0, 0 }, rby[7] = { 0 }; } all; std::mutex mu; std::vector<std::thread> th;
   for (int t = 0; t < T; t++) th.emplace_back([&, t] { Rng r{ seed * 1000003ull + t * 7919ull + 5 }; Tally y; Crowd cr[2]; std::vector<float> val; std::vector<double> cum[2]; float p[8];
@@ -69,7 +82,7 @@ static int run(int argc, char **argv) {
           const u64 got = h[me].gone & ~had; for (auto &c : cr) { const u64 known = h[me].gone; for (int i = 0; i < SIZE; i++) if (c.h[i].gone & got & known) c.w[i] = 0; settle(c, r); for (int i = 0; i < SIZE; i++) if (c.w[i] > 0) drawAt(c.h[i], st >> 1, d[1 - me], known, r); }
           setDraws(s, st >> 1, d[0], d[1]); continue; }
         const Round &R = POST; const float m = st >= 4 ? 2 : 1; for (int nd = 0;;) { int q = R.who[nd], c; if (q == me) c = decide(st, nd, 0).a; else { say(s, st, nd, h[q], p); c = pick(p, 3, r.uni()); saw(st, nd, c); } int nx = R.next[nd][c]; if (nx >= 0) { nd = nx; continue; }
-          if (nx == -1) { w = (q == me ? -1 : 1) * (s.c + m * R.foldPay[nd]); done = true; } else if (st == 6) { int u = h[me].cls, v = h[1 - me].cls; w = (u == v ? 0 : u < v ? 1 : -1) * (s.c + m * R.linePay[-nx - 2]); } else line(s, st, -nx - 2); break; } }
+          if (nx == -1) { w = (q == me ? -1 : 1) * (s.c + m * R.foldPay[nd]); done = true; } else if (st == 6) w = beats(h[me], h[1 - me]) * (s.c + m * R.linePay[-nx - 2]); else line(s, st, -nx - 2); break; } }
       y.n[slot]++; y.g[slot] += gain; y.g2[slot] += gain * gain; y.r[slot] += real; y.r2[slot] += real * real; y.won[slot] += w; y.won2[slot] += w * w; }
     std::lock_guard<std::mutex> l(mu); for (int q = 0; q < 2; q++) { all.n[q] += y.n[q]; all.g[q] += y.g[q]; all.g2[q] += y.g2[q]; all.won[q] += y.won[q]; all.r[q] += y.r[q]; all.r2[q] += y.r2[q]; all.won2[q] += y.won2[q]; for (int i = 0; i < 7; i++) all.by[q][i] += y.by[q][i]; } for (int i = 0; i < 7; i++) all.rby[i] += y.rby[i]; for (int i = 0; i < 7; i++) all.left[i] += y.left[i], all.seen[i] += y.seen[i]; all.odd += y.odd; all.lost += y.lost; });
   for (auto &x : th) x.join(); double g = 0, e = 0; static const char *name[7] = { "before the draw", "first draw", "bets after it", "second draw", "bets after it", "last draw", "last bets" };
@@ -82,6 +95,8 @@ int main(int argc, char **argv) {
   using namespace GAME; if (argc < 3) { fprintf(stderr, "limit-attack solve hands [seed] [threads] [deals]\n"); return 1; }
 #ifdef SEVEN
   if (argc < 8 || !loadAll(argv[6], argv[7])) { fprintf(stderr, "2-7 also wants abs.bin and a heads-up solve\n"); return 1; }
+#elif defined(FIVE)
+  if (argc < 7 || !load(argv[6], nullptr, argc > 7 ? argv[7] : nullptr)) { fprintf(stderr, "these games also want abs.bin, and split pots their fold file\n"); return 1; }
 #else
   cardTables();
 #endif

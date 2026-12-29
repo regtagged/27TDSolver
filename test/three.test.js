@@ -55,7 +55,7 @@ test('a play is graded before the draw and after it', { skip }, () => {
   assert.ok(before > 3 && after > 3);
 });
 
-const real = ['three-seven', 'three-badugi'].map((x) => [x, fileURLToPath(new URL(`../solves/${x}/`, import.meta.url))]);
+const real = ['three-seven', 'three-badugi', 'three-ace-five', 'three-badeucey', 'three-badacey'].map((x) => [x, fileURLToPath(new URL(`../solves/${x}/`, import.meta.url))]);
 for (const [name, dir] of real) test(`standing pat with a hand the solve never pats is priced on real cards: ${name}`, { skip: !existsSync(`${dir}manifest.json`) }, () => {
   const f = (x) => new Uint8Array(readFileSync(dir + x)); const v = new Three[name.slice(6)](JSON.parse(readFileSync(`${dir}tree.json`)), f('early.bin'), (g) => f(`g${String(g).padStart(3, '0')}.bin`));
   let doubted = 0; let pat = 0; const until = Date.now() + 40000;

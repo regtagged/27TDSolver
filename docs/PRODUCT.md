@@ -1,6 +1,6 @@
 # What this has to be
 
-A fixed-limit draw solver (2-7 triple draw and badugi, heads-up and three-handed, and A-5 triple draw, badeucey and badacey heads-up) and a trainer that plays from its solves.
+A fixed-limit draw solver (2-7 triple draw, A-5 triple draw, badugi, badeucey and badacey, each heads-up and three-handed) and a trainer that plays from its solves.
 
 1. Accuracy comes first. The trainer is mostly used on this computer, so files may be big if that makes play better. Loading fast comes second, size last.
 2. The game as solved:

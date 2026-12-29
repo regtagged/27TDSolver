@@ -4,6 +4,10 @@ description: Check a new solve or a trainer change end to end. Use before instal
 ---
 
 Run from the project folder. Independent checks can run side by side. Report the numbers, failures included.
+Three-handed A-5, badeucey and badacey: the same three-handed scripts take `ace-five`, `badeucey` or `badacey` as the game.
+
+Solves on GitHub: `solves-packed/`, unpacked by `npm run solves`. After installing a new solve pack it again (gpu/README.md, "Packing solves for GitHub"), and try it in a copy of the repository without
+`solves/`: unpack, `node --test`, and play a few hands of each game in a browser, since a file the page wants may be missing while the solve itself is fine.
 
 ## A new solve, before it replaces the old one
 
@@ -32,8 +36,9 @@ Keep the old files until 1 to 5 pass.
 ## The trainer
 
 - `node --test test/three.test.js test/badugi-trainer.test.js test/trainer.test.js`
-- `node scripts/verify/three-selfplay.mjs [seven|badugi] 60`: no bad numbers, and options in under about 2 s.
+- `node scripts/verify/three-selfplay.mjs [seven|badugi] 60`: no bad numbers, and options in under about 2 s. Its three seats' winnings come from different hands, so they add up to 0 only over thousands of hands.
 - Late rounds: `node gpu/late.mjs` on the 3090 for every game a change touches (gpu/README.md). Quote the lines marked `exact`.
 - After changing a shader in `trainer/turn.js`: change `gpu/card.cu` too, run `gpu/card-check.mjs`, and solve once in a browser. Some mistakes only show there.
 - Solving ahead (`trainer/worker.js`): after thinking for 3 s a play from the second draw on should be answered within about 0.8 s, and most of those rounds played from a solve, not from the stored strategy. Time it with nothing else on the graphics card.
+- `river.test.js` plays about 25 random decisions, so its "own plays" check fails about 1 run in 20 by chance. Run it again, and look into it only if it keeps failing.
 - Play a few hands on the page: deal, bet, draw, grading, showdown, and no new console errors. Put back any saved history that the test changes.

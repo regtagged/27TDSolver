@@ -14,6 +14,7 @@
  */
 import { Deal, Solve, start } from './engine.js';
 import { Badugi, version } from './badugi.js';
+import { Split } from './split.js';
 
 const { min } = Math;
 const ROW = [[-1, 0, 1], [-1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12], [13, 14, -1], [15, 16, 17], [18, 19, 20], [21, 22, 23], [24, 25, -1]];
@@ -27,9 +28,13 @@ const over = (Base) => class extends Base {
     const take = (n, Kind = Uint8Array) => { const t = new Kind(e.buffer, e.byteOffset + at, n); at += n * Kind.BYTES_PER_ELEMENT; return t; };
     const { values: NC, versions, draws, cards, nodes, roots, group } = tree; const rows = nodes.length * 3 + roots.length * 6 * draws; const W = NC * versions;
     Object.assign(this, { tree, NC, size: cards, W, DA: draws, last: tree.last });
-    if (cards === 4) { this.cid = take(270725, Uint16Array); this.kept = take(3 * 270725); at += at & 1; } else { this.cid = take(12376, Uint16Array); this.keep = take(18 * NC); }
+    if (cards === 4) { this.cid = take(270725, Uint16Array); this.kept = take(3 * 270725); at += at & 1; } else if (tree.split) {
+      // Badeucey and badacey: suits count, so there are more classes of hands than rows, and rank says which row a class is in.
+      const [, , n, , , , raw] = new Uint32Array(e.slice(0, 32).buffer); at = 32; Object.assign(this, { cid: take(raw, Uint16Array), strength: take(n, Uint16Array), badugi: take(n, Uint16Array) }); at += 6 * n; this.kept = take(raw * 12); this.rank = take(n, Uint16Array); this.group = take(n, Uint16Array);
+    } else { this.cid = take(12376, Uint16Array); this.keep = take(18 * NC); }
     this.worth = take(rows * NC, Int16Array); this.capped = take(nodes.some((x) => x.leaf >= 0) ? 3 * NC : 0, Int16Array); this.early = take(rows * NC); this.second = take(roots.length * 25 * 26 * W); this.third = take(roots.length * 25 * 45 * draws * W / 2);
     if (at !== e.length) throw new Error('part of the solve is damaged');
+    if (tree.split) return; this.plain = NC === 6175; // A-5: suits say nothing
     const kinds = cards === 4 ? 4 : versions; this.strength = Uint16Array.from({ length: kinds * NC }, (_, c) => c % NC); this.rank = this.strength; this.group = Uint16Array.from({ length: kinds * NC }, (_, c) => group[c % NC]);
   }
 
@@ -41,7 +46,7 @@ const over = (Base) => class extends Base {
     for (let i = 0; i < 5; i += 1) if (!(keep >> i & 1) && h[o + i] < 24) low += 1; return min(low, this.tree.versions - 1) * this.NC;
   }
 
-  keepFor(stage, cls, k, h, o) { return this.size === 4 ? super.keepFor(stage, cls, k, h, o) : super.keepFor(stage, cls % this.NC, k, h, o); }
+  keepFor(stage, cls, k, h, o) { return this.size === 4 ? super.keepFor(stage, cls, k, h, o) : super.keepFor(stage, this.tree.split ? cls : cls % this.NC, k, h, o); }
 
   legal(stage, node) { return stage === 0 ? this.tree.nodes[node].child.reduce((m, c, a) => m | (c >= 0 ? 1 << a : 0), 0) : stage & 1 ? (1 << this.DA) - 1 : super.legal(stage, node); }
 
@@ -61,13 +66,13 @@ const over = (Base) => class extends Base {
   }
 
   probs(s, stage, node, cls) {
-    const { p, NC, DA } = this; const c = cls % NC; p.fill(0);
+    const { p, NC, DA } = this; const c = this.rank[cls]; p.fill(0);
     if (stage < 2) {
       const at = this.first(s, stage, node) * NC + c; const m = this.legal(stage, node); const n = stage ? DA : 3; let z = 0; let k = 0;
       for (let a = 0; a < n; a += 1) { p[a] = m >> a & 1 ? this.early[at + a * NC] : 0; z += p[a]; k += m >> a & 1; }
       for (let a = 0; a < n; a += 1) p[a] = z ? p[a] / z : m >> a & 1 ? 1 / k : 0; return;
     }
-    const W = stage === 6 ? this.last : this.W; const w = stage === 6 ? this.group[cls] : this.size === 4 ? version((cls / NC) | 0, stage >> 1) * NC + c : cls; const acts = stage & 1 ? null : ROW[node]; const n = acts ? 3 : DA;
+    const W = stage === 6 ? this.last : this.W; const w = stage === 6 ? this.group[cls] : this.size === 4 ? version((cls / NC) | 0, stage >> 1) * NC + c : this.W === NC ? c : cls; const acts = stage & 1 ? null : ROW[node]; const n = acts ? 3 : DA;
     if (stage === 2) { const at = (s.pre * 25 + s.d1) * 26 * W + w; for (let a = 0; a < 3; a += 1) if (acts[a] >= 0) p[a] = this.second[at + acts[a] * W] / 255; return; }
     let x = this.third; let from = 0; let i;
     if (stage === 3) i = ((s.pre * 25 + s.d1) * 9 + s.r1) * 5 + (node ? 1 + min(node - 1, 3) : 0);
@@ -85,7 +90,7 @@ const over = (Base) => class extends Base {
     return this.dealt;
   }
 };
-export const Three = { seven: over(Solve), badugi: over(Badugi) };
+export const Three = { seven: over(Solve), badugi: over(Badugi), 'ace-five': over(Solve), badeucey: over(Split), badacey: over(Split) };
 
 /** Heads-up play from the same kind of file. engine.js numbers the decisions before the draw its own way. */
 const NODE = [0, -1, 2, 5, 8];
@@ -153,7 +158,7 @@ export class Deal3 {
     const { seat } = this.node; this.told.push({ stage: 0, seat, label: ['folds', 'calls', 'raises'][a] }); this.steps.push({ ...step, seat, a });
     this.at = this.node.child[a]; this.front.s = { ...start(), node: this.at }; if (this.node.seat >= 0) return;
     const { put, live, root, leaf } = this.node; const { me } = this;
-    if (leaf >= 0) { this.ended = { how: 'three', won: this.v.capped[me * this.v.NC + (this.front.cls[0] % this.v.NC)] / 500 }; return; }
+    if (leaf >= 0) { this.ended = { how: 'three', won: this.v.capped[me * this.v.NC + this.v.rank[this.front.cls[0]]] / 500 }; return; }
     if (root < 0 || !(live >> me & 1)) { this.ended = { how: 'fold', by: seat, won: live === 1 << me ? put.reduce((x, y) => x + y, 0) - put[me] : -put[me] }; return; }
     this.pair();
   }

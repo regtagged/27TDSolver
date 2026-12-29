@@ -57,6 +57,8 @@ Three-handed there are no cold calls, so every pot but one is played out by two 
 what the third left behind. The exception is four bets with all three in (button, small blind and
 big blind raise, then both others call). That pot is not played out: each hand is paid its share
 of it with three draws and no more betting, plus what later bets add to such a hand in the two-player pots of the same size. Check that the seats' winnings add up to about 0.
+Where the pot is split that share is worked out for each half on its own, from how often one group of last hands beats another (`half` in the tables file):
+on random hands it is 0.012 of the pot off on average.
 
     ./badugi-tables b1.bin badugi.tab [games] [groups]        # needs an earlier badugi solve
     ./seven-tables abs.bin final1.bin+final1.late seven.tab [games] [2: half the last groups]
@@ -66,7 +68,12 @@ of it with three draws and no more betting, plus what later bets add to such a h
 It prints what each seat wins and how much a best opponent would add, inside the solver's own
 hand groups. `limit-attack.cpp` attacks the same files with real cards and gives the figure to
 quote: a floor on what the solve gives up in the real game. `badugi-pack.cpp` and `three-pack.cpp`
-write the trainer's files.
+write the trainer's files. Three-handed A-5, badeucey and badacey use the tables made for heads-up play, below, and are built with `-DFIVE`:
+
+    g++ -O3 -march=native -std=c++17 -pthread -DFIVE -o three-five three-pack.cpp       # and -o attack-five limit-attack.cpp
+    ./limit --tables badeucey.tab --players 3 --merge --iters 400 --every 20 --finish 60 --out runs/badeucey3
+    ./three-five runs/badeucey3.bin folder 2e7 abs-badeucey.bin fold-badeucey.bin       # A-5: abs-ace-small.bin alone
+    ./attack-five runs/badeucey3.bin 9000 1 14 8192 abs-badeucey.bin fold-badeucey.bin  # UNTIL=4 before it: only up to the second draw
 
 ## What is exact and what is not
 
@@ -176,17 +183,68 @@ of hand throughout, which lose 3 to 4% of what tells the classes apart. A-5 keep
 
 `--leave 2400` is how many MB of the card it leaves to others. With the card full Windows moves its memory in and out, and both programs all but stop.
 
-How the three solves installed on 2026-12-26 score, in bb/100 a seat. The first two columns are the solver's own figures, inside its card
-groups; the others are real cards from `late.mjs`, `exact`, where "stored" plays the file as it is and "live" solves again as the trainer does.
+The heads-up A-5, badeucey and badacey solves installed on 29 December 2026 were made on the 3090 without `--merge-all` (every betting history apart) and with
+`--iters 600`; so many lines take more memory than this computer has. Head to head on real cards they beat the merged ones before them by 0.10 +- 0.04, 0.17 +- 0.05 and 0.12 +- 0.05 bb/100.
 
-| Game | All as stored | Up to the second draw | Last draw on, stored | live | Last bets, stored | live |
-| --- | --- | --- | --- | --- | --- | --- |
-| A-5 | 4.19 | 0.08 | 7.28 +- .96 | 0.75 +- .12 | 6.79 +- .64 | 0.33 +- .06 |
-| Badeucey | 0.65 | 0.06 | 3.82 +- .85 | 0.65 +- .19 | 1.35 +- .26 | 0.29 +- .05 |
-| Badacey | 0.68 | 0.05 | 2.70 +- .36 | 0.41 +- .07 | 0.95 +- .12 | 0.23 +- .04 |
+## How the ten installed solves score
 
-Head to head on real cards badeucey beats the sampled solve before it by 1.9 bb/100 and badacey by 2.1 (+- 0.1). A-5 at 600 passes is
-level with 400 (0.05 +- 0.05 ahead). The rounds between, from the bets after the second draw, are scored only roughly on a 3070.
+29 December 2026, bb/100 a seat given up on real cards, over all hands dealt. "As stored" is `limit-attack` on the solver's own output, before it is rounded to 15ths and like histories are averaged for the trainer (heads-up 2-7, A-5, badeucey and badacey lose little by that; see the last table of "Packing solves for GitHub" for the files themselves). The next three are parts that add up:
+everything before the bets after the second draw (`UNTIL=4`), then `live` from `keep-test.mjs` for the bets after the second draw (stage 4, 12000x120) and from the last draw on (stage 5,
+24000x150). A part scored under 0 counts as 0. Each late part comes from 9 to 22 spots.
+
+| Game | As stored | Up to the second draw | Bets after it, live | Last draw on, live | Sum as the trainer plays |
+| --- | --- | --- | --- | --- | --- |
+| 2-7 heads-up | 5.77 +- .33 | 0.78 | 0.85 +- .19 | 0.01 +- .16 | 1.6 |
+| Badugi heads-up | 5.23 +- .11 | 0.78 +- .03 | 0.25 +- .22 | -0.07 +- .12 | 1.0 |
+| A-5 heads-up | 7.09 +- .24 | 1.42 +- .05 | 0.64 +- .27 | -0.09 +- .16 | 2.1 |
+| Badeucey heads-up | 2.31 +- .10 | 0.68 +- .03 | 0.60 +- .13 | 0.04 +- .03 | 1.3 |
+| Badacey heads-up | 2.00 +- .09 | 0.67 +- .03 | 0.91 +- .18 | 0.00 +- .02 | 1.6 |
+| 2-7 three-handed | 4.46 +- .20 | 0.99 | 0.25 +- .11 | -0.07 +- .05 | 1.2 |
+| Badugi three-handed | 2.96 +- .13 | 0.42 | 0.67 +- .16 | -0.07 +- .05 | 1.1 |
+| A-5 three-handed | 4.49 +- .20 | 1.07 +- .05 | 0.40 +- .10 | -0.03 +- .06 | 1.5 |
+| Badeucey three-handed | 1.49 +- .08 | 0.47 +- .03 | 0.15 +- .05 | 0.01 +- .01 | 0.6 |
+| Badacey three-handed | 1.28 +- .08 | 0.52 +- .03 | 0.41 +- .10 | 0.03 +- .01 | 1.0 |
+
+All are floors: a better attacker could win more. The sums hold when the full solve of a round is done before the player acts; a quicker click is played from a smaller solve and gives up more.
+Heads-up 2-7 with `solves/late` switched on plays saved answers there instead, which give up more than the live solve: per 100 hands that get there, 4.7 against 1.7 after the second draw
+and 1.8 against 0.8 at the last draw (26 December 2026), so roughly 2 to 3 on top of the 1.6.
+
+## Packing solves for GitHub
+
+`solves-packed/` holds all ten games in 10 to 51 MB each, no file over 20 MB; `npm run solves` turns that back into the 26 GB in `solves/`. A solve is packed like this, on the computer that made it:
+
+    ./limit --tables badeucey.tab --players 3 --merge --check trainer-folder --weights w     # 3 to 15 minutes; heads-up 2-7, A-5 and split pots want their parts unzipped first, open-hu.mjs
+    N1=6144 W=6144 L=128 DA=6 ROOTS=10 ./squeeze trainer-folder w streams 1e10 1e8 back      # squeeze.cpp; heads-up add FIVE, the groups of hands in the last draw
+    ./limit --tables badeucey.tab --players 3 --merge --check back                           # what the trainer will get, scored exactly within the tables
+    (cd back && sha256sum *.bin > ../sums.txt)
+    node gpu/squeeze.mjs solves/three-badeucey streams solves-packed/three-badeucey sums.txt
+
+Without the weights the same coder gets three-handed badeucey to about 700 MB with nothing lost. The rest comes from knowing what matters: most hands never reach most spots. A choice is stored rough in
+proportion to how little it is worth, the hand's own chance of being there times the pot times the opponent's hands, taking an opponent to bring at least 1 in 100 of all hands anywhere. That last part is needed: with
+weights by normal play alone A-5 packed to 9 MB and won just as much against itself, but a best opponent won 1,126 bb/100 from it.
+Play up to the second draw is kept a hundred times closer than what comes after, which the trainer solves again during the hand.
+
+29 December 2026, 1e10 and 1e8 for every game. In-model exploitability, bb/100 a seat, of the trainer's files before and after, with the stored late rounds played as they are. No live solving is counted here:
+
+| Game | Unpacked before | Packed | All rounds, before and after | Up to the second draw, before and after |
+| --- | --- | --- | --- | --- |
+| 2-7 heads-up (`web`) | 0.23 GB | 28 MB | 16.02, 17.03 | 1.98, 1.94 |
+| Badugi heads-up | 2.1 GB | 10 MB | 200.8, 200.5 | 22.8, 31.1 |
+| A-5 heads-up | 0.55 GB | 29 MB | 3.39, 4.14 | 0.38, 0.38 |
+| Badeucey heads-up | 0.65 GB | 38 MB | 1.78, 2.19 | 0.23, 0.32 |
+| Badacey heads-up | 0.65 GB | 38 MB | 1.53, 1.90 | 0.19, 0.26 |
+| 2-7 three-handed | 5.9 GB | 31 MB | 60.8, 61.4 | 0.94, 0.80 |
+| Badugi three-handed | 3.8 GB | 19 MB | 90.2, 90.3 | 14.2, 12.7 |
+| A-5 three-handed | 4.7 GB | 27 MB | 62.3, 63.2 | 1.13, 0.95 |
+| Badeucey three-handed | 4.8 GB | 51 MB | 6.27, 6.54 | 0.28, 0.24 |
+| Badacey three-handed | 4.8 GB | 50 MB | 7.39, 7.85 | 0.36, 0.30 |
+
+The last columns still count on the stored late rounds once the second draw is made, so they move with those: badeucey heads-up goes back to 0.23 with 3e8 for the late rounds (49 MB) and
+not with 1e11 for the early ones, and heads-up badugi to 22.8 with its late rounds kept exact. That the stored late rounds are so easy to beat where like histories were averaged is why the trainer solves them live.
+So the 22.8 and 31.1 of heads-up badugi do not say its early play is weak: they value early choices by the rough late rounds behind them. With the solve's own late rounds behind the trainer's early play
+(`EARLY=early.bin UNTIL=4 ./attack-badugi bk.bin 24000 5 6 16384`, real cards) it gives up 0.86 +- 0.03 bb/100 a seat before packing, 0.80 +- 0.03 packed, and 0.83 +- 0.03 as the solver wrote it.
+Second-round bets are kept in 15ths where they were in 255ths; that cost nothing that could be measured.
+On real cards the bets after the second draw, solved live (`keep-test.mjs`, stage 4, 12000x120, only 3 spots each): badeucey heads-up 0.34 +- 0.21 before and 0.54 +- 0.13 after, A-5 heads-up 0.20 +- 0.49 and 0.58 +- 0.23.
 
 ## What needs the bigger computer
 

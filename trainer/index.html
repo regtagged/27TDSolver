@@ -85,7 +85,7 @@ main>.col:last-child{order:1}#stats{order:2;padding:0 4px}
 <main hidden>
 <header>
   <div class="pages"><h1>Trainer</h1><a id="ranked" href="/hands">Hand rankings</a></div>
-  <label id="games">Game <select id="game"><option value="">2-7 triple draw</option><option value="ace-five">A-5 triple draw</option><option value="badugi">Badugi</option><option value="badeucey">Badeucey</option><option value="badacey">Badacey</option><option value="three-seven">2-7, three-handed</option><option value="three-badugi">Badugi, three-handed</option></select></label>
+  <label id="games">Game <select id="game"><option value="">2-7 triple draw</option><option value="ace-five">A-5 triple draw</option><option value="badugi">Badugi</option><option value="badeucey">Badeucey</option><option value="badacey">Badacey</option><option value="three-seven">2-7, three-handed</option><option value="three-ace-five">A-5, three-handed</option><option value="three-badugi">Badugi, three-handed</option><option value="three-badeucey">Badeucey, three-handed</option><option value="three-badacey">Badacey, three-handed</option></select></label>
   <button id="setBtn" aria-expanded="false" aria-controls="set"></button>
   <div class="set" id="set">
     <label>Seat <select id="seat"><option value="">Random</option><option value="1">Button</option><option value="0">Big blind</option></select></label>
@@ -135,10 +135,10 @@ main>.col:last-child{order:1}#stats{order:2;padding:0 4px}
 const $ = (id) => document.getElementById(id);
 // Which game this page plays. Switching loads the page again. Badugi counts the ace low.
 // The address says what is on the page, so it can be reloaded or shared. With nothing in it, the last choices are used.
-const ASKED = UI.read(), GAME = (() => { try { const x = ASKED?.game ?? localStorage.getItem('td27-game'); return ['ace-five', 'badugi', 'badeucey', 'badacey', 'three-seven', 'three-badugi'].includes(x) ? x : ''; } catch { return ''; } })(), THREE = GAME.startsWith('three');
-const SPLIT = GAME === 'badeucey' || GAME === 'badacey', BADUGI = GAME.endsWith('badugi'), KEY = GAME || 'td27', SIZE = BADUGI ? 4 : 5;
+const ASKED = UI.read(), GAME = (() => { try { const x = ASKED?.game ?? localStorage.getItem('td27-game'); return ['ace-five', 'badugi', 'badeucey', 'badacey', 'three-seven', 'three-ace-five', 'three-badugi', 'three-badeucey', 'three-badacey'].includes(x) ? x : ''; } catch { return ''; } })(), THREE = GAME.startsWith('three');
+const SPLIT = /bad(eu|a)cey$/.test(GAME), BADUGI = GAME.endsWith('badugi'), KEY = GAME || 'td27', SIZE = BADUGI ? 4 : 5;
 const SEATS = THREE ? ['Small blind', 'Big blind', 'Button'] : ['Big blind', 'Button'];
-const R = BADUGI || GAME === 'ace-five' || GAME === 'badacey' ? 'A23456789TJQK' : '23456789TJQKA', S = '♠♥♦♣', SN = ['spades', 'hearts', 'diamonds', 'clubs'];
+const R = BADUGI || /(ace-five|badacey)$/.test(GAME) ? 'A23456789TJQK' : '23456789TJQKA', S = '♠♥♦♣', SN = ['spades', 'hearts', 'diamonds', 'clubs'];
 const STAGE = ['Before the first draw', 'First draw', 'After the first draw', 'Second draw', 'After the second draw', 'Third draw', 'Final betting', 'Showdown'];
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const bb = (x) => `${x < 0 ? '−' : ''}${Math.abs(x).toFixed(2)}`, signed = (x) => (x > 0 ? '+' : '') + bb(x), tidy = (x) => String(Number(x.toFixed(2))); // tidy: amounts on the table, 2 and 1.5
@@ -504,7 +504,7 @@ UI.theme($('theme'));
 tab([ASKED?.tab, load('td27-tab', '')].find((x) => TABS.includes(x)) ?? 'plan');
 $('retry').onclick = () => { pending = null; thrown.clear(); draw(); };
 $('anyway').onclick = () => { const a = pending; pending = null; act(a, true); };
-if (GAME) document.title = GAME === 'ace-five' ? 'A-5 triple draw trainer' : SPLIT ? `${GAME === 'badacey' ? 'Badacey' : 'Badeucey'} trainer` : `${THREE ? 'Three-handed ' : ''}${BADUGI ? THREE ? 'badugi' : 'Badugi' : '2-7'} trainer`;
+if (GAME) { const n = { 'ace-five': THREE ? 'A-5' : 'A-5 triple draw', seven: '2-7', badugi: 'Badugi', badeucey: 'Badeucey', badacey: 'Badacey' }[GAME.replace('three-', '')]; document.title = `${THREE ? `Three-handed ${n.replace(/^B/, 'b')}` : n} trainer`; }
 if (THREE) $('seat').replaceChildren(...[['', 'Random'], ['2', 'Button'], ['0', 'Small blind'], ['1', 'Big blind']].map(([v, t]) => { const o = el('option', '', t); o.value = v; return o; }));
 // Only the games whose files are here are offered.
 $('game').value = GAME; $('ranked').href = `/hands?game=${GAME.replace('three-', '') || 'seven'}`; fetch('data/hands/seven.bin', { method: 'HEAD' }).then((r) => { $('ranked').hidden = !r.ok; }, () => {});

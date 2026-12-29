@@ -17,7 +17,7 @@
 #include <numeric>
 #include <array>
 #include <functional>
-typedef unsigned long long u64;
+typedef unsigned long long u64; typedef std::vector<float> Vec; enum { FROWS = 26 };
 struct Round { int nodes; int who[10]; int next[10][3]; float foldPay[10], linePay[9]; int lineAggr[9]; };
 static const Round PRE = { 8, {1,0,0,1,0,1,0,1},
   {{-1,1,2},{-99,-2,5},{-1,-3,3},{-1,-4,4},{-1,-5,-99},{-1,-6,6},{-1,-7,7},{-1,-8,-99},{0,0,0},{0,0,0}},

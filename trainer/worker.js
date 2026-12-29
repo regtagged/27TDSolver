@@ -8,10 +8,10 @@ import { device, prepare } from './turn.js';
 import { fits, keyFrom, unseal } from './lock.js';
 
 const { max, min } = Math;
-// Any game but heads-up 2-7: ace-five, badugi, badeucey, badacey, three-seven or three-badugi.
+// Any game but heads-up 2-7: ace-five, badugi, badeucey, badacey, or one of the five three-handed, three-seven say.
 const GAME = self.location?.search.slice(1) ?? ''; const THREE = GAME.startsWith('three'); const DATA = GAME ? `data/${GAME}` : 'data';
 // Badeucey and badacey.
-const SPLIT = GAME === 'badeucey' || GAME === 'badacey';
+const SPLIT = /bad(eu|a)cey$/.test(GAME);
 // A second one of these solves in full what the first plays from the book, while the player thinks.
 const DEEP = self.name === 'deep';
 // A phone closes a page that takes much memory. The solves on the graphics card want over half a gigabyte, so there the bets after the second
@@ -249,7 +249,9 @@ const api = {
   async go({ a, keep, stop, line, force }, solve) {
     let review = owed?.review ?? null;
     if (!owed && !force) {
-      let full = null; const { pot, owe, paid } = d.facing(); await bring(solve, d.needs(a, keep));
+      let full = null; const { pot, owe, paid } = d.facing();
+      // The piece this hand is in comes first: pricing an odd first draw brings in many, and letting go of them must not take that one.
+      await bring(solve, [...new Set([...(d.s.stage > 1 && d.s.stage < 7 ? [solve.game(d.s)] : []), ...d.needs(a, keep)])]);
       // `paid` is what I have put in so far, so EVs can be shown from here on, with a fold worth 0.
       review = { paid: paid ?? (pot - (owe || 0)) / 2, stage: d.s.stage, cards: [...d.hands[d.me]], ...(brief() ? { ...d.grade(a, keep, line, 20000), quick: true } : d.grade(a, keep, line)) };
       if (review.quick && study && study.mark === d.mark && !(study.over && !study.ready)) {

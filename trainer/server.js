@@ -12,7 +12,7 @@ const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8'
 
 createServer((q, s) => {
   const url = q.url.split('?')[0];
-  const data = /^\/data\/((?:(?:(?:three-)?(?:badugi|seven)|ace-five|badeucey|badacey|book|hands)\/)?[\w-]+\.(?:bin|json))$/.exec(url);
+  const data = /^\/data\/((?:(?:(?:three-)?(?:badugi|seven|ace-five|badeucey|badacey)|book|hands)\/)?[\w-]+\.(?:bin|json))$/.exec(url);
   const file = Object.hasOwn(PAGES, url) ? `${root}trainer/${PAGES[url]}` : data ? data[1].startsWith('book/') ? `${BOOK}/${data[1].slice(5)}` : `${root}solves/${data[1].includes('/') ? '' : 'web/'}${data[1]}` : null;
   const [, ace, spot] = /^\/data\/late(-ace)?\/(index\.json|\d+\.bin)$/.exec(url) ?? []; const from = `${LATE}${ace ?? ''}`;
   if (spot && (process.env.LATE || existsSync(`${from}/ready`))) {

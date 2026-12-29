@@ -12,6 +12,7 @@
     "solve": "node --max-old-space-size=10000 scripts/solve.mjs",
     "start": "node serve.js",
     "trainer": "node trainer/server.js",
+    "solves": "node trainer/unpack.mjs",
     "trainer:pack": "node trainer/pack.js",
     "trainer:publish": "node trainer/publish.js",
     "rank": "node --max-old-space-size=6000 scripts/rank-hands.mjs",

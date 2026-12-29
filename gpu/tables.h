@@ -14,10 +14,10 @@
 #endif
 enum { G6 = 64, HISTORIES = 9 + 144 + 1296 };
 struct Tables {
-  int N6 = N1; std::vector<float> dealt, T[3][DA], C, deal, pay;      // T[d][k][hand * width + what it becomes]; C[history][64][64]; deal: beside an average hand; pay: where the pot is split, what one last group wins from another
+  int N6 = N1; std::vector<float> dealt, T[3][DA], C, deal, pay, half[2];      // T[d][k][hand * width + what it becomes]; C[history][64][64]; deal: beside an average hand; pay: where the pot is split, what one last group wins from another; half: how often it wins each half, a tie counting half
   std::vector<int> pat[3], group[3], first6, last;               // pat: what a hand is after throwing nothing; last: value to group of the last round
-  bool write(const std::string &path) const { FILE *f = fopen(path.c_str(), "wb"); if (!f) return false; bool ok = true; auto put = [&](const auto &v) { u64 n = v.size(); ok &= fwrite(&n, 8, 1, f) == 1 && fwrite(v.data(), sizeof v[0], n, f) == n; }; int h[5] = { N1, BINS, N6, DA, pay.empty() ? 27 : 28 }; ok &= fwrite(h, 4, 5, f) == 5;
-    put(dealt); put(C); put(deal); for (auto &x : pat) put(x); for (auto &x : group) put(x); put(first6); put(last); for (auto &x : T) for (int k = 1; k < DA; k++) put(x[k]); if (!pay.empty()) put(T[2][0]), put(pay); return fclose(f) == 0 && ok; } };
+  bool write(const std::string &path) const { FILE *f = fopen(path.c_str(), "wb"); if (!f) return false; bool ok = true; auto put = [&](const auto &v) { u64 n = v.size(); ok &= fwrite(&n, 8, 1, f) == 1 && fwrite(v.data(), sizeof v[0], n, f) == n; }; int h[5] = { N1, BINS, N6, DA, pay.empty() ? 27 : 29 }; ok &= fwrite(h, 4, 5, f) == 5;
+    put(dealt); put(C); put(deal); for (auto &x : pat) put(x); for (auto &x : group) put(x); put(first6); put(last); for (auto &x : T) for (int k = 1; k < DA; k++) put(x[k]); if (!pay.empty()) put(T[2][0]), put(pay), put(half[0]), put(half[1]); return fclose(f) == 0 && ok; } };
 static double clock_() { static auto t0 = std::chrono::steady_clock::now(); return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
 
 // `last`, if given, maps each value to its group in the last round, in order of strength.

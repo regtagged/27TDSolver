@@ -13,7 +13,8 @@ const { min } = Math; const half = (n) => (n + 1) >> 1;
 export class Split extends Solve {
   /** `early` is early.bin. `fetch` may load a game on the spot. */
   constructor(early, fetch = null) {
-    super(null, null, fetch); let at = 32; const [, , NC, B3, B4, B6, RAW] = new Uint32Array(early.buffer, early.byteOffset, 8);
+    super(null, null, fetch); this.size = 5; if (!early) return; // three.js reads its own files
+    let at = 32; const [, , NC, B3, B4, B6, RAW] = new Uint32Array(early.buffer, early.byteOffset, 8);
     const take = (n, Kind = Uint16Array) => { const size = n * Kind.BYTES_PER_ELEMENT; const t = new Kind(early.buffer.slice(early.byteOffset + at, early.byteOffset + at + size)); at += size; return t; };
     Object.assign(this, { NC, B3, B4, B6, size: 5, cid: take(RAW), strength: take(NC), badugi: take(NC), bk3: take(NC), bk4: take(NC), group: take(NC), kept: take(RAW * 12, Uint8Array) });
     this.whole = early.length !== at + 396 * NC; const rows = this.whole ? take(4, Uint32Array) : [NC];

@@ -2,18 +2,31 @@
  * Puts the trainer on GitHub Pages: node trainer/publish.js.
  * The solve is encrypted with the passphrase in solves/passphrase.json, which git ignores.
  * With --open it is published as it is, and anyone with the link can play.
+ * It has the heads-up games and, when open, the hand rankings. Three-handed solves would take it past the 1 GB GitHub allows.
  * Replaces the whole gh-pages branch each time, so old solves do not pile up there. The
  * locked copy is kept in solves/site, so a change to the page sends only the page.
  *   --to <folder>   only build the site there
  */
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { gunzipSync, gzip, gzipSync } from 'node:zlib';
 import { keyFrom, makeLock, newSalt, seal, tidy } from './lock.js';
+import { shrink } from './suits.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const SECRET = `${root}solves/passphrase.json`;
+const GAMES = ['ace-five', 'badugi', 'badeucey', 'badacey']; // beside 2-7, which is in solves/web
+
+/** Badugi's solve lies unzipped on this computer. This makes a copy packed as the others are, with nothing left out: 45 MB, not 2 GB. */
+export async function zip(from, to) {
+  const { id } = JSON.parse(readFileSync(join(from, 'manifest.json'))); try { if (JSON.parse(readFileSync(join(to, 'manifest.json'))).id === id) return; } catch { /* not made yet */ }
+  rmSync(to, { recursive: true, force: true }); mkdirSync(to, { recursive: true }); const parts = []; const names = ['early.bin', ...readdirSync(from).filter((f) => /^g\d\d\.bin$/.test(f)).sort()];
+  let next = 0; await Promise.all(Array.from({ length: 4 }, async () => { while (next < names.length) { const i = next; next += 1; const x = readFileSync(join(from, names[i])); const z = await promisify(gzip)(x, { level: 9 }); const file = `${id}-${String(i).padStart(2, '0')}.bin`; writeFileSync(join(to, file), z); parts[i] = { file, size: z.length, raw: x.length }; } }));
+  writeFileSync(join(to, 'manifest.json'), JSON.stringify({ id, abs: 0, size: parts.reduce((s, x) => s + x.size, 0), parts }));
+}
 
 /** Copies a packed solve, encrypted. The salt is kept so a returning visitor's saved key and download still work. */
 export async function lockUp(from, to, { passphrase, salt }) {
@@ -35,6 +48,13 @@ export function leaveOpen(from, to) {
   for (const f of ['manifest.json', ...m.parts.map((p) => p.file)]) cpSync(join(from, f), join(to, f));
 }
 
+/** Badeucey or badacey with a smaller first file, 1.7 MB and not 5.7: that one is waited for before the first hand. */
+export function suits(from, to) {
+  const m = JSON.parse(readFileSync(join(from, 'manifest.json'))); const id = `${m.id}-s`; try { if (JSON.parse(readFileSync(join(to, 'manifest.json'))).id === id) return; } catch { /* not made yet */ }
+  rmSync(to, { recursive: true, force: true }); mkdirSync(to, { recursive: true }); const x = shrink(new Uint8Array(gunzipSync(readFileSync(join(from, m.parts[0].file))))); const z = gzipSync(x, { level: 9 }); const parts = [{ file: `${m.id}-s.bin`, size: z.length, raw: x.length }, ...m.parts.slice(1)];
+  writeFileSync(join(to, parts[0].file), z); for (const p of parts.slice(1)) cpSync(join(from, p.file), join(to, p.file)); writeFileSync(join(to, 'manifest.json'), JSON.stringify({ ...m, id, suits: true, size: parts.reduce((s, p) => s + p.size, 0), parts }));
+}
+
 function secret() {
   let s;
   try { s = JSON.parse(readFileSync(SECRET)); } catch { throw new Error('Set a passphrase first: put {"passphrase": "some words"} in solves/passphrase.json'); }
@@ -46,8 +66,14 @@ function secret() {
 
 async function build(to, open) {
   rmSync(join(to, 'explain.js'), { force: true }); // published before, no longer used
-  for (const f of ['index.html', 'engine.js', 'river.js', 'draw.js', 'badugi.js', 'split.js', 'three.js', 'cell.js', 'book.js', 'kept.js', 'ranks.js', 'turn.js', 'worker.js', 'lock.js', 'plan.js', 'replay.js', 'ui.js', 'ui.css']) cpSync(`${root}trainer/${f}`, join(to, f));
-  if (open) leaveOpen(`${root}solves/web`, join(to, 'data')); else await lockUp(`${root}solves/web`, join(to, 'data'), secret());
+  for (const f of ['index.html', 'hands.html', 'engine.js', 'river.js', 'draw.js', 'badugi.js', 'split.js', 'three.js', 'cell.js', 'crew.js', 'suits.js', 'book.js', 'kept.js', 'ranks.js', 'turn.js', 'worker.js', 'lock.js', 'plan.js', 'replay.js', 'ui.js', 'ui.css']) cpSync(`${root}trainer/${f}`, join(to, f));
+  const put = async (from, at) => { if (open) leaveOpen(from, at); else await lockUp(from, at, secret()); };
+  // 2-7 lies beside the other games' folders, and a new one clears that away: so it comes first.
+  await put(`${root}solves/web`, join(to, 'data'));
+  for (const g of GAMES) { let from = `${root}solves/${g}`; if (!existsSync(join(from, 'manifest.json'))) continue; const small = `${root}solves/zipped/${g}`; if (/^bad(eu|a)cey$/.test(g)) { suits(from, small); from = small; } else if (!JSON.parse(readFileSync(join(from, 'manifest.json'))).parts) { await zip(from, small); from = small; } await put(from, join(to, 'data', g)); }
+  rmSync(join(to, 'data', 'hands'), { recursive: true, force: true }); if (open && existsSync(`${root}solves/hands`)) cpSync(`${root}solves/hands`, join(to, 'data', 'hands'), { recursive: true });
+  // The page asks for all the worker's files at once, and not for each when the last one says it is needed.
+  const page = join(to, 'index.html'); const first = ['worker', 'engine', 'ranks', 'river', 'draw', 'badugi', 'book', 'split', 'three', 'crew', 'turn', 'lock']; writeFileSync(page, readFileSync(page, 'utf8').replace('<link rel="stylesheet"', () => `${first.map((f) => `<link rel="modulepreload" href="${f}.js">`).join('')}\n<link rel="stylesheet"`));
   writeFileSync(join(to, '.nojekyll'), '');
 }
 

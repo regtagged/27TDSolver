@@ -323,6 +323,8 @@ const LAST = 4000; const LAST_PASSES = 20; const LAST_NOISE = 0.03; const CARD_N
 // Fewer hands do not just make those bets noisier: each side then learns the other's few hands.
 // Passes come in twos: while the player waits, and when solving ahead of them (worker.js). gpu/late.mjs has what each gives up.
 const LAST_GPU = 24000; const LAST_GPU_PASSES = [90, 150]; const TURN = 24000; const TURN_PASSES = [60, 120]; const TURN_NOISE = 0.02; const BUDGET = [9000, 40000];
+// On a slow card (device() in turn.js) the work goes in slices that nobody waits for, so it may take longer.
+const SLOW_BUDGET = 90000;
 // When a solve is worth playing from while it goes on, by round. From stored play that gives up 12 bb/100, 45 passes of the last draw got to 1.9 and 150 to 0.7.
 const EARLY = { 6: 48 };
 // Before the last draw is over a full solve takes long to set up as well, so a small one of its own comes first: hands, passes.
@@ -563,10 +565,10 @@ export class Deal {
   // hold(): waits while something more urgent is on the card. have: the small solve of this round was made already.
   /** Solves on the graphics card, once `clear` says there is room, and hands the result to take() before letting go of it. */
   async onCard(from, passes, take, { quit = this.quit, alone = false, hold = null } = {}) {
-    const { gpu } = this; const ahead = this.quit && !this.tell ? 1 : 0; const { Turn } = await import('./turn.js'); gpu.pushErrorScope('validation'); gpu.pushErrorScope('out-of-memory'); let t = null; let out = null; let fail = null;
+    const { gpu } = this; const ahead = this.quit && !this.tell ? 1 : 0; const { Turn, prepare } = await import('./turn.js'); gpu.pushErrorScope('validation'); gpu.pushErrorScope('out-of-memory'); let t = null; let out = null; let fail = null;
     // tell: somebody is waiting for this one, and is given the play so far as soon as it is worth having.
     const { stage } = this.s; const first = !alone && this.tell && [EARLY[stage], async (n) => { const y = await take(t, n).catch(() => null); if (y) this.tell(y); }]; const long = this.tell ? 1 : ahead;
-    try { const x = from(); await this.clear; t = new Turn(gpu, x); if (ahead && t.some) t.some = 8192; const n = await t.solve(passes[long], 2, BUDGET[long], quit, alone ? passes[long] : EARLY[stage], first, hold); if (n >= 16 && quit?.() !== true) out = await take(t, n >= passes[0] ? 0 : n); } catch (e) { fail = e; }
+    try { const x = from(); await this.clear; if (gpu.slow) await prepare(gpu, { tree: x.tree, split: !!x.sides[0].sets[0].cut2, groups: x.groups, which: [x.lineC.length] }); t = new Turn(gpu, x); if (ahead && t.some) t.some = 8192; const n = await t.solve(passes[long], 2, gpu.slow ? SLOW_BUDGET : BUDGET[long], quit, alone ? passes[long] : EARLY[stage], first, hold); if (n >= 16 && quit?.() !== true) out = await take(t, n >= passes[0] ? 0 : n); } catch (e) { fail = e; }
     t?.free(); const bad = [await gpu.popErrorScope(), await gpu.popErrorScope()].find(Boolean); if (fail || bad) throw fail ?? new Error(bad.message); return out;
   }
 
@@ -578,10 +580,11 @@ export class Deal {
       const hands = this.field(live, (q) => this.spread(q, live)); if (!hands) return null;
       return this.onCard(() => turnFrom(v, s, hands, live), passes, async (t) => { const p = [await t.bets(0), await t.bets(1)]; const vals = await t.worth(me, live); return vals.every(Number.isFinite) ? { live, early, hands, p, vals, row: t.sh.row, came: 1, wt: [0, 1].map(() => new Float64Array(live).fill(1 / live)) } : null; }, { alone: true, ...o });
     };
-    const { quit } = this;
+    // A slow card would take minutes over the long one, so there the small one is all, and only on the side.
+    const { quit } = this; const { slow } = this.gpu; if (slow && !this.study) return;
     if (!this.have && (quit || this.tell)) { this.turn = await solve(QUICK[4][0], [QUICK[4][1], QUICK[4][1]], QUICK[4][1]); if (quit?.()) return; if (this.turn) this.tell?.(this.turn); }
     // With that there, the long one makes way for others, and is dropped as soon as somebody waits for an answer.
-    await this.hold?.(); if (quit?.()) return;
+    if (slow) return; await this.hold?.(); if (quit?.()) return;
     this.turn = await solve(TURN, TURN_PASSES, 0, { hold: this.hold, quit: quit && (() => !!quit()) }).catch((e) => { if (this.turn) return null; throw e; }) ?? this.turn;
   }
 
@@ -623,7 +626,10 @@ export class Deal {
   async lastDraw(pool = null) {
     this.tried = true; const { v, me, s } = this; const op = 1 - me; this.astray();
     if (this.left || this.far || this.n < 200 || this.path.at(-1)?.s.stage !== 4) return;
-    const pick = (want) => (q) => (this.turn && this.held(q, want)) || this.spread(q, want); const real = v.seed;
+    const pick = (want) => (q) => (this.turn && this.held(q, want)) || this.spread(q, want); const real = v.seed; const slow = !!this.gpu?.slow;
+    // On a slow card the processor is there first by far. The card then does better, on the side.
+    if (slow && !this.have) { const x = await this.cores(pool, pick, real); if (this.quit?.() === true) return; if (x) { this.last = { ...x, early: LAST_PASSES }; this.tell?.(this.last); } }
+    if (slow && !this.study) return;
     if (this.gpu) {
       const solve = async (live, passes, early, o) => {
         const hands = this.field(live, pick(live)); if (!hands) return null;
@@ -631,10 +637,15 @@ export class Deal {
         return got && got.play[0].every(Number.isFinite) ? got : null;
       };
       const { quit } = this; const [few, short] = QUICK[5];
-      if (!this.have && (quit || this.tell)) { this.last = await solve(few, [short, short], short) ?? this.last; if (quit?.() === true) return; if (this.last) this.tell?.(this.last); }
-      await this.hold?.(); if (quit?.()) return; this.last = await solve(LAST_GPU, LAST_GPU_PASSES, 0, { hold: this.hold, quit: quit && (() => !!quit()) }) ?? this.last; if (this.last) return;
+      if (!slow && !this.have && (quit || this.tell)) { this.last = await solve(few, [short, short], short) ?? this.last; if (quit?.() === true) return; if (this.last) this.tell?.(this.last); }
+      await this.hold?.(); if (quit?.()) return; this.last = await solve(LAST_GPU, LAST_GPU_PASSES, 0, { hold: this.hold, quit: quit && (() => !!quit()) }) ?? this.last; if (this.last || slow) return;
     }
-    const hands = this.field(LAST, pick(LAST)); if (!hands) return; const n = LAST + 1;
+    this.last = await this.cores(pool, pick, real) ?? this.last;
+  }
+
+  /** The last draw solved on the processor. */
+  async cores(pool, pick, real) {
+    const { v, me, s } = this; const op = 1 - me; const hands = this.field(LAST, pick(LAST)); if (!hands) return null; const n = LAST + 1;
     const keepOf = (cl, k, h) => v.keepFor(5, cl, k, h, 0); const sets = hands.map((h) => [0, 1, 2].map((k) => catches(v, h, k, keepOf))); v.seed = real; const f = fair(sets);
     const draws = [0, 1].map((q) => { const m = q ? DRAWS : 1; const o = new Float32Array(m * n * DRAWS); for (let nd = 0; nd < m; nd += 1) for (let i = 0; i < n; i += 1) { v.probs(s, 5, q ? 1 + nd : 0, hands[q].cl[i]); for (let k = 0; k < 6; k += 1) o[(nd * n + i) * DRAWS + min(k, 2)] += v.p[k]; } return o; });
     const cells = []; for (let x = 0; x < DRAWS; x += 1) for (let y = 0; y < DRAWS; y += 1) {
@@ -644,7 +655,7 @@ export class Deal {
     }
     let ask = pool?.(cells); if (!ask) { const own = cells.map((x) => new Cell(x)); ask = async (jobs) => jobs.map(({ cell, call, args }) => own[cell][call](...args)); }
     const r = await learn({ n: [n, n], draws, passes: LAST_PASSES, ask }); const play = await ask(cells.map((x, cell) => ({ cell, call: 'play', args: [op] })));
-    this.last = { n, live: LAST, sets, draws: r.draws, play, f: cells.map((x) => x.f), opp: hands[op], put: null };
+    return { n, live: LAST, sets, draws: r.draws, play, f: cells.map((x) => x.f), opp: hands[op], put: null };
   }
 
   /** How often hand i of seat q draws 0, 1 or 2 here in the solved last draw. */
@@ -699,11 +710,15 @@ export class Deal {
 
   /** The same on the graphics card, from more hands. If that fails settle() still can. */
   async lastRound() {
+    if (this.gpu?.slow && !this.quit && !this.tell) { this.settleFirst(); return; } // the player is waiting, and a slow card takes minutes
     this.tried6 = true; this.astray(); if (!this.last6) return; const x = this.sit(RIVER_GPU, RIVER_GPU_CROWD); if (!x) return;
     const { tell } = this; if (tell) this.tell = (y) => { if (y.p.every((z) => z.every(Number.isFinite))) { this.settled(x, RIVER_GPU, y.p, true, y.early); tell(); } };
-    const p = await this.onCard(() => riverFrom(this.v, this.s, x.sides, RIVER_GPU), RIVER_GPU_PASSES, async (t, early) => ({ early, p: [await t.lastPlay(0), await t.lastPlay(1)] })).catch(() => null);
+    const p = await this.onCard(() => riverFrom(this.v, this.s, x.sides, RIVER_GPU), RIVER_GPU_PASSES, async (t, early) => ({ early, p: [await t.lastPlay(0), await t.lastPlay(1)] }), this.gpu.slow ? { hold: this.hold } : {}).catch(() => null);
     if (p?.p.every((y) => y.every(Number.isFinite))) this.settled(x, RIVER_GPU, p.p, true, p.early); else if (!this.river) Object.assign(this, x.before);
   }
+
+  /** The last bets from the processor, to go on from until a slow card has done better. */
+  settleFirst() { this.tried6 = true; this.settle(); if (this.river) this.river.early = 1; }
 
   /** The hand as it is now, to solve the last bets of while play goes on. */
   fork() { return Object.assign(Object.create(Deal.prototype), this, { s: { ...this.s }, path: this.path.slice(), past: this.past.slice(), h: this.h.slice(), cl: this.cl.slice(), plo: this.plo.slice(), phi: this.phi.slice(), wt: this.wt.slice(), hasty: 0 }); }

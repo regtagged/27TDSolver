@@ -28,7 +28,7 @@ th,td{padding:4px 2px}#list>thead th:nth-child(4),#list>tbody>tr:not(.more)>td:n
 <body>
 <main>
 <header>
-  <div class="pages"><a id="play" href="/">Trainer</a><h1>Hand rankings</h1></div>
+  <div class="pages"><a id="play" href="./">Trainer</a><h1>Hand rankings</h1></div>
   <label><span>Game</span> <select id="game"><option value="seven">2-7 triple draw</option><option value="single">2-7 single draw</option><option value="ace-five">A-5 triple draw</option><option value="badugi">Badugi</option><option value="badeucey">Badeucey</option><option value="badacey">Badacey</option></select></label>
   <label><span>Position</span> <select id="seat"><option value="0">Out of position</option><option value="1">In position</option></select></label>
   <label><span>Against</span> <select id="others"><option value="1">One player</option><option value="2">Two players</option></select></label>
@@ -193,7 +193,7 @@ const filtered = () => FILTERS.slice(3).some(([id, none]) => now(id) !== none);
 /** Puts what is on the page into its address. */
 const address = () => UI.keep({ game: $('game').value, ...Object.fromEntries(FILTERS.map(([id, none]) => [id, now(id) === none ? '' : now(id)])), sort: sort.by === 'eq' && sort.dir < 0 ? '' : `${sort.dir < 0 ? '-' : ''}${sort.by}`, page: page ? page + 1 : '', pick: picked?.i });
 async function change() {
-  const game = $('game').value, mine = ++token; save('td27-ranked', game); $('count').textContent = 'Loading…'; $('play').href = game === 'single' ? '/' : `/?game=${game}`; let d; try { d = await open(game); } catch { if (mine === token) { D = null; list = []; $('list').tBodies[0].replaceChildren(); $('pager').replaceChildren(); $('count').textContent = 'No rankings for this game yet.'; $('list').parentNode.classList.remove('wait'); } return; }
+  const game = $('game').value, mine = ++token; save('td27-ranked', game); $('count').textContent = 'Loading…'; $('play').href = game === 'single' ? './' : `./?game=${game}`; let d; try { d = await open(game); } catch { if (mine === token) { D = null; list = []; $('list').tBodies[0].replaceChildren(); $('pager').replaceChildren(); $('count').textContent = 'No rankings for this game yet.'; $('list').parentNode.classList.remove('wait'); } return; }
   if (mine !== token) return; D = d; picked = null; page = 0; sort = { by: 'eq', dir: -1 }; for (const x of document.querySelectorAll('.dugi')) x.hidden = !d.dugi; for (const x of document.querySelectorAll('.solved')) x.hidden = !d.solved;
   const was = $('draw').value; $('draw').replaceChildren(new Option('Any', ''), ...Array.from({ length: d.S + 1 }, (_, i) => new Option(drawn(i), i))); $('draw').value = was; if ($('draw').selectedIndex < 0) $('draw').value = ''; document.title = `${$('game').selectedOptions[0].text}: hand rankings`; $('list').parentNode.classList.remove('wait');
   // The first time, what the address asks for.

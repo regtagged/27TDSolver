@@ -6,7 +6,7 @@
  * card of 7 or lower its owner has thrown away, up to three: the solve plays by both.
  * gpu/badugi-pack.cpp writes what this reads.
  */
-import { Solve } from './engine.js';
+import { Folded, Solve } from './engine.js';
 
 const NC = 1092; const HANDS = 270725; const LOW = 28; // cards below this are a 7 or lower
 const { min } = Math;
@@ -51,10 +51,11 @@ export class Badugi extends Solve {
 
   missing() { return false; }
 
-  addGame(g, x) {
-    const keys = x[63]; const half = 3 * NC / 2; const at = [64]; at.push(at[0] + 144 * 26 * half); at.push(at[1] + keys * 16 * 4 * 5 * half);
-    if (at[2] + keys * 16 * 9 * 26 * NC / 2 !== x.length) throw new Error('part of the solve is damaged');
-    const t = { x, at }; this.games.set(g, t); return t;
+  /** x: the file, or folded, as a site's visitors have it: 13 MB in memory, not 75. */
+  addGame(g, f) {
+    const folded = f instanceof Folded; const x = folded ? f.x : f; const to = folded ? f.at : null; const size = folded ? f.size : f.length; const head = folded ? f.slice(0, 64) : f.subarray(0, 64); const keys = head[63]; const half = 3 * NC / 2; const at = [64]; at.push(at[0] + 144 * 26 * half); at.push(at[1] + keys * 16 * 4 * 5 * half);
+    if (at[2] + keys * 16 * 9 * 26 * NC / 2 !== size) throw new Error('part of the solve is damaged');
+    const t = { x, to, at, head }; this.games.set(g, t); return t;
   }
 
   probs(s, stage, node, cls) {
@@ -66,13 +67,13 @@ export class Badugi extends Solve {
       for (let a = 0; a < n; a += 1) { const r = acts ? acts[a] : a; if (r >= 0) p[a] = x[at + r * W + w] / 255; } return;
     }
     const g = this.game(s); let t = this.games.get(g); if (!t) { if (!this.fetch) throw new Error('this part of the solve is not loaded'); t = this.addGame(g, this.fetch(g)); }
-    x = t.x; each = W / 2;
+    x = t.x; each = W / 2; const { to, head } = t;
     if (stage === 4) at = t.at[0] + (s.r1 * 16 + s.d2) * 26 * each;
     else {
-      const aggr = [0, 1, 2, 1, 2, 2, 1, 2, 1][s.r2]; const k = x[aggr ? 6 + (s.c - 3) * 2 + 1 + aggr : s.c - 1];
+      const aggr = [0, 1, 2, 1, 2, 2, 1, 2, 1][s.r2]; const k = head[aggr ? 6 + (s.c - 3) * 2 + 1 + aggr : s.c - 1];
       at = stage === 5 ? t.at[1] + ((k * 16 + s.d2) * 4 + (node ? 1 + min(node - 1, 2) : 0)) * 5 * each : t.at[2] + ((k * 16 + s.d2) * 9 + s.d3) * 26 * each;
     }
     const shift = (w & 1) << 2; at += w >> 1;
-    for (let a = 0; a < n; a += 1) { const r = acts ? acts[a] : a; if (r >= 0) { p[a] = (x[at + r * each] >> shift & 15) / 15; } }
+    for (let a = 0; a < n; a += 1) { const r = acts ? acts[a] : a; if (r >= 0) { const i = at + r * each; p[a] = (x[to ? to[i >> 6] * 64 + (i & 63) : i] >> shift & 15) / 15; } }
   }
 }

@@ -135,6 +135,7 @@ export class Deal3 {
   get versus() { return this.inner ? this.me === this.root.p ? this.root.q : this.root.p : -1; }
   get wants() { return this.inner ? this.inner.wants : null; }
   get due() { return this.inner ? this.inner.due : 0; }
+  get gpu() { return this.card; }
   set gpu(x) { this.card = x; if (this.inner) this.inner.gpu = x; }
   set turn(x) { if (this.inner) this.inner.turn = x; }
   set last(x) { if (this.inner) this.inner.last = x; }

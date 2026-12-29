@@ -7,7 +7,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const BOOK = process.env.BOOK || `${root}solves/book`; // late rounds as formulas: gpu/fitted.cpp
 const LATE = process.env.LATE || `${root}solves/late`; // late spots solved in full: gpu/keep-all.sh. Used once a file called `ready` is there too. A-5's are in the same place with -ace after it
 const PORT = Number(process.env.PORT) || 5280;
-const PAGES = { '/': 'index.html', '/hands': 'hands.html', '/engine.js': 'engine.js', '/river.js': 'river.js', '/draw.js': 'draw.js', '/badugi.js': 'badugi.js', '/split.js': 'split.js', '/three.js': 'three.js', '/cell.js': 'cell.js', '/book.js': 'book.js', '/kept.js': 'kept.js', '/ranks.js': 'ranks.js', '/turn.js': 'turn.js', '/worker.js': 'worker.js', '/plan.js': 'plan.js', '/replay.js': 'replay.js', '/lock.js': 'lock.js', '/ui.css': 'ui.css', '/ui.js': 'ui.js' };
+const PAGES = { '/': 'index.html', '/hands': 'hands.html', '/engine.js': 'engine.js', '/river.js': 'river.js', '/draw.js': 'draw.js', '/badugi.js': 'badugi.js', '/split.js': 'split.js', '/three.js': 'three.js', '/cell.js': 'cell.js', '/crew.js': 'crew.js', '/suits.js': 'suits.js', '/book.js': 'book.js', '/kept.js': 'kept.js', '/ranks.js': 'ranks.js', '/turn.js': 'turn.js', '/worker.js': 'worker.js', '/plan.js': 'plan.js', '/replay.js': 'replay.js', '/lock.js': 'lock.js', '/ui.css': 'ui.css', '/ui.js': 'ui.js' };
 const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript', json: 'application/json', bin: 'application/octet-stream' };
 
 createServer((q, s) => {

@@ -84,7 +84,7 @@ main>.col:last-child{order:1}#stats{order:2;padding:0 4px}
 </section></form>
 <main hidden>
 <header>
-  <div class="pages"><h1>Trainer</h1><a id="ranked" href="/hands">Hand rankings</a></div>
+  <div class="pages"><h1>Trainer</h1><a id="ranked" href="hands">Hand rankings</a></div>
   <label id="games">Game <select id="game"><option value="">2-7 triple draw</option><option value="ace-five">A-5 triple draw</option><option value="badugi">Badugi</option><option value="badeucey">Badeucey</option><option value="badacey">Badacey</option><option value="three-seven">2-7, three-handed</option><option value="three-ace-five">A-5, three-handed</option><option value="three-badugi">Badugi, three-handed</option><option value="three-badeucey">Badeucey, three-handed</option><option value="three-badacey">Badacey, three-handed</option></select></label>
   <button id="setBtn" aria-expanded="false" aria-controls="set"></button>
   <div class="set" id="set">
@@ -188,7 +188,9 @@ function drawPast() {
 // A tablet of Apple's calls itself a Mac.
 const PHONE = /Mobi|Android|iPhone|iPad/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const worker = new Worker(GAME ? `worker.js?${GAME}` : 'worker.js', { type: 'module', name: PHONE ? 'phone' : '' }), waiting = new Map(); let asked = 0;
+const crew = []; // started here for the worker where the browser will not let it: crew.js
 worker.onmessage = ({ data }) => {
+  if (data.hire) { const { port, hire } = data, w = new Worker(hire.file, { type: 'module', name: `${hire.name}@page` }); crew.push(w); w.onmessage = () => w.postMessage({ port }, [port]); w.onerror = () => port.postMessage({ gone: true }); return; }
   if (data.late) { settleReview(data); return; }
   if (data.busy) { $('msg').textContent = data.busy === 5 ? 'The solver is working out the last draw…' : data.busy === 6 ? 'The solver is working out the last bets…' : 'The solver is working out the bets from here…'; return; }
   if (data.size) {
@@ -300,13 +302,16 @@ function redraw() {
   drawHand(h);
 }
 const addAct = (text, f, main) => { const b = el('button', main ? 'main' : '', text); b.disabled = busy; b.onclick = f; $('acts').append(b); };
+const DID = { folds: 'folded', checks: 'checked', calls: 'called', bets: 'bet', raises: 'raised' };
 /** The other seats. n: how far into the log. */
 function foes(h, t, n, over) {
   const g = h?.g, all = !g ? [1] : THREE ? [1, 2].map((k) => (g.seat + k) % 3) : [1 - g.seat]; $('foes').className = all.length > 1 ? 'duo' : '';
   $('foes').replaceChildren(...all.map((q) => {
     const d = el('div', `seat${t?.folded[q] ? ' out' : ''}`), p = el('div', 'plate'), c = el('div', 'cards'), b = el('div', 'bet'); if (!g) { p.append(el('b', '', 'Solver')); cardRow(c, 'x', null); d.append(p, c); return d; }
     p.append(...plate(q, THREE ? SEATS[q] : 'Solver', THREE ? '' : SEATS[q].toLowerCase(), t.drew[q])); if (t.folded[q]) p.append(el('span', 'soft', 'folded'));
-    cardRow(c, q, g.theirs && q === rival(g) && (look === null || peek) ? REPLAY.cards(g, q, g.theirs, n) : null); chips(b, q, over ? 0 : t.street[q], true); d.append(p, c, b); return d;
+    cardRow(c, q, g.theirs && q === rival(g) && (look === null || peek) ? REPLAY.cards(g, q, g.theirs, n) : null); chips(b, q, over ? 0 : t.street[q], true);
+    // With the cards face up: what a seat still in did last.
+    const did = over && !t.folded[q] && g.log.findLast((e) => e.seat === q && e.draw === undefined); if (did) b.replaceChildren(el('span', 'soft', 'Last action:'), el('span', '', DID[did.label])); d.append(p, c, b); return d;
   }));
 }
 function drawHand(h) {
@@ -324,7 +329,7 @@ function drawHand(h) {
   $('pot').textContent = over ? (over.won > 0 ? `You win ${tidy(over.won)} bb` : over.won < 0 ? `You lose ${tidy(-over.won)} bb` : 'Split pot') : `Pot ${tidy(t.pot)} bb`;
   if (over?.halves) { const [low, bad] = over.halves.map((x) => (x > 0 ? 'you' : x < 0 ? 'the solver' : 'tied')); $('pot').append(el('small', '', `Low: ${low}. Badugi: ${bad}.`)); }
   cardRow($('me'), 'me', step ? step.r?.cards ?? REPLAY.cards(g, g.seat, g.cards, n) : g.cards, { off: step?.e.draw ? step.e.thrown : [], live: !!drawing });
-  if (!busy) $('msg').textContent = step ? told(step, g) : over ? (over.how === 'three' ? 'All three are in for four bets. That pot is not played out here: you are paid what your hand is worth in it on average.' : over.how === 'fold' ? (over.by === g.seat ? 'You folded.' : THREE && !g.theirs ? 'The others folded.' : 'The solver folded.') : 'Showdown.') : pending !== null ? '' : drawing ? 'Choose the cards to throw away.' : g.owe && g.options.some((o) => o.a === 1) ? `${tidy(g.owe)} bb to call` : '';
+  if (!busy) $('msg').textContent = step ? told(step, g) : over ? (over.how === 'three' ? 'All three are in for four bets. That pot is not played out here: you are paid what your hand is worth in it on average.' : over.how === 'fold' ? (over.by === g.seat ? 'You folded.' : THREE && !g.theirs ? 'The others folded.' : 'The solver folded.') : `Showdown. Final betting: ${log.filter((e) => e.stage === 6).map(say).join(' · ')}.`) : pending !== null ? '' : drawing ? 'Choose the cards to throw away.' : g.owe && g.options.some((o) => o.a === 1) ? `${tidy(g.owe)} bb to call` : '';
   if (look !== null) drawNav(steps); else if (g.over) { addAct('New hand', deal, true); if (steps.length) addAct('Walk through it', () => go(Math.max(0, REPLAY.cost(steps).worst))); } else if (pending === null) {
     if (drawing) addAct(drawText(), () => act(thrown.size), true);
     else for (const o of g.options) addAct(o.label, () => act(o.a)); // all alike: a brighter one would be a hint
@@ -461,7 +466,7 @@ function showReview(r, none = 'After each decision, what every option was worth.
   if (!r) { box.className = 'soft'; box.textContent = none; return; }
   box.className = ''; $('revTitle').textContent = `Review: ${STAGE[r.stage].toLowerCase()}`;
   const said = look !== null || r.open; box.replaceChildren(); if (!said) { const held = el('div', 'held', 'You held'); held.append(mini(r.cards)); box.append(held); } // else the table says it
-  if (r.thin) { box.append(el('p', '', 'This line is too rare to grade.')); return; }
+  if (r.thin) { box.append(el('p', '', r.late ? 'Working out what those cards give up. Play on: it will show here and in the hand log.' : 'This line is too rare to grade.')); return; }
   const verdict = r.opts[r.chosen].unsure ? 'Not graded: the solver never makes this play here, so it never learned to defend against it.' : r.wrongCards ? `${wrongCards(r)} Gives up about ${bb(r.loss)} bb.` : r.chosen === r.best ? 'Best play.' : !r.loss ? 'Fine: about as good as the best play.' : `Gives up about ${bb(r.loss)} bb.`;
   if (!said || r.opts[r.chosen].unsure) box.append(el('p', `say ${r.loss || r.wrongCards ? 'bad' : 'good'}`, verdict)); if (r.then) box.append(el('p', 'soft', `You then changed to ${r.then.label.toLowerCase()}.`));
   // Every option, with a bar as long as what it gives up against the best one.
@@ -507,7 +512,7 @@ $('anyway').onclick = () => { const a = pending; pending = null; act(a, true); }
 if (GAME) { const n = { 'ace-five': THREE ? 'A-5' : 'A-5 triple draw', seven: '2-7', badugi: 'Badugi', badeucey: 'Badeucey', badacey: 'Badacey' }[GAME.replace('three-', '')]; document.title = `${THREE ? `Three-handed ${n.replace(/^B/, 'b')}` : n} trainer`; }
 if (THREE) $('seat').replaceChildren(...[['', 'Random'], ['2', 'Button'], ['0', 'Small blind'], ['1', 'Big blind']].map(([v, t]) => { const o = el('option', '', t); o.value = v; return o; }));
 // Only the games whose files are here are offered.
-$('game').value = GAME; $('ranked').href = `/hands?game=${GAME.replace('three-', '') || 'seven'}`; fetch('data/hands/seven.bin', { method: 'HEAD' }).then((r) => { $('ranked').hidden = !r.ok; }, () => {});
+$('game').value = GAME; $('ranked').href = `hands?game=${GAME.replace('three-', '') || 'seven'}`; fetch('data/hands/seven.bin', { method: 'HEAD' }).then((r) => { $('ranked').hidden = !r.ok; }, () => {});
 for (const o of [...$('game').options]) if (o.value && o.value !== GAME) { o.hidden = o.disabled = true; fetch(`data/${o.value}/manifest.json`, { method: 'HEAD' }).then((r) => { if (r.ok) o.hidden = o.disabled = false; }).catch(() => { /* not here */ }); }
 /** Loads the page again for another game, with that game's own settings. */
 const play = (game) => { try { localStorage.setItem('td27-game', game); location.href = location.pathname; } catch { location.search = `?game=${game || 'seven'}`; } };

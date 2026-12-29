@@ -123,8 +123,10 @@ The first used 40 x 12 responder passes and the second 60 x 20. Capping draws at
 
 Deals random heads-up hands, plays the other seat from the solve, and prices each
 decision by playing the hand out against the hands the opponent would really hold.
-It runs entirely in the browser; the solve is a 231 MB download, fetched as it is needed and
-kept after the first visit where the browser allows it.
+It runs entirely in the browser. A site has the five heads-up games, 0.6 GB in all: a visitor downloads 1 to 2 MB before the first hand
+and then the piece each hand needs, up to 8 MB, kept after the first visit where the browser allows it. The worker plays the hand on by itself
+as soon as it is dealt, to know which piece that will be, and fetches it while the player thinks. Odd cards thrown at the first draw take up to
+five more pieces to price: the hand goes on, and the grade follows.
 
     gpu/td27 --load final.avg --br-steps 60 --br-passes 20 --pack solves/heads-up
     npm run trainer:pack       # shrinks it from 1.5 GB into solves/web
@@ -132,7 +134,8 @@ kept after the first visit where the browser allows it.
     npm run trainer:publish    # replaces the gh-pages branch, which GitHub Pages serves
 
 `node trainer/publish.js --open` publishes it for anyone to open, which is how it is now. Without `--open` the copy is encrypted
-with the passphrase in `solves/passphrase.json`, which git ignores.
+with the passphrase in `solves/passphrase.json`, which git ignores. Publishing packs badugi, and the first files of badeucey and badacey
+(`trainer/suits.js`), smaller than they are here, with nothing left out. With the three-handed games the site would pass the 1 GB that GitHub Pages allows.
 
 `--pack` writes two tables. `.gto` is the average strategy, which the opponent plays.
 `.hero` is a player trained against it on every line, which plays out the rest of the
@@ -319,6 +322,18 @@ urgent first:
 The hand goes on from a small solve as soon as there is one, and from the full one if that is done before the player chooses. A play made
 too soon for either is made against the stored strategy, and graded again once the full solve is there. The numbers of a spot go to the
 shaders as data, so that each is compiled once a visit: compiling took longer than a small solve.
+
+Where the graphics chip is a small one that draws the screen as well, such as Intel's UHD 770, all of that froze the page: a count hand against hand
+is one job of 1 to 12 s there, and nothing moves meanwhile. `device()` in `trainer/turn.js` times the card, and on a slow one:
+
+- the work goes in slices of about 4 ms, three waiting at most (`Turn.slices`). The sums are the same but for rounding.
+- the processor gives the first answer for the last draw (4,000 hands, 20 passes) and the last bets, and the card's full solve follows while the player thinks.
+- the bets after the second draw get the small solve only, as the full one would take minutes, and nothing is solved ahead. A review can come a minute late.
+
+Some browsers, such as the one inside the Claude app, let no worker start another. Without the second solver and the cores of the last draw the player
+waited for every late round, so there the page starts them (`trainer/crew.js`).
+
+In 45 s of play in Chrome the longest the screen stood still went from 3.6 s to 0.04 s (28 December 2026).
 
 On its own the small solve of the last draw gave up 2.5 bb/100 a seat for A-5 (stored 12.6, 24,000 hands and 40 passes 2.0) and 3.3 for
 badeucey (7.9 and 2.5), over the two spots tried.
